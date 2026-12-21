@@ -12,6 +12,7 @@ from app import db
 LIMITS = {
     "/api/auth/login": (20, 60),
     "/api/auth/google": (20, 60),
+    "/api/auth/google/link": (20, 60),
     "/api/auth/signup": (5, 900),
     "/api/auth/forgot-password": (5, 900),
     "/api/auth/reset-password": (10, 60),

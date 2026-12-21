@@ -81,7 +81,8 @@ def test_completion_reverifies_google_identity_and_refuses_an_expired_credential
 def test_google_password_submission_never_replaces_an_existing_accounts_password(client, verified_google):
     register(client, email=PROFILE["email"], password="original-password")
     response = sign_in(client, password="different-password")
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
+    assert "token" not in response.json()
     original = client.post("/api/auth/login", json={"email": PROFILE["email"], "password": "original-password"})
     assert original.status_code == 200
     assert client.post("/api/auth/login", json={"email": PROFILE["email"], "password": "different-password"}).status_code == 401

@@ -12,6 +12,7 @@ from app.models import (
     ChangePassword,
     ForgotPasswordReq,
     GoogleAuthReq,
+    GoogleLinkReq,
     LoginReq,
     ResendVerificationReq,
     ResetPasswordReq,
@@ -24,6 +25,7 @@ from app.security import (
     get_current_user,
     hash_password,
     hash_reset_token,
+    needs_link_recovery,
     verify_password,
 )
 from app.services import account_deletion, google_auth
@@ -231,7 +233,8 @@ async def resend_verification(payload: ResendVerificationReq):
 @router.post("/login")
 async def login(payload: LoginReq):
     user = await db.users.find_one({"email": payload.email.lower()}, {"_id": 0})
-    if not user or not verify_password(payload.password, user.get("password_hash")):
+    if (not user or needs_link_recovery(user)
+            or not verify_password(payload.password, user.get("password_hash"))):
         # Do not disclose registered addresses through different error responses.
         raise _INVALID_CREDENTIALS
 
@@ -255,22 +258,52 @@ async def login(payload: LoginReq):
     return body
 
 
-@router.post("/google")
-async def google_sign_in(payload: GoogleAuthReq):
-    """Exchange a verified Google ID token for our own access token."""
+def _google_profile(payload: GoogleAuthReq | GoogleLinkReq):
     try:
         profile = google_auth.verify_id_token(payload.credential)
     except google_auth.GoogleAuthUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
     except google_auth.GoogleAuthInvalid as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
+    if not profile.get("google_sub"):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing Google account ID.")
+    return profile
+
+
+@router.post("/google/link")
+async def link_google(payload: GoogleLinkReq, user=Depends(get_current_user)):
+    """Require proof of both credentials in the same deliberate request."""
+    if not verify_password(payload.current_password, user.get("password_hash")):
+        raise _INVALID_CREDENTIALS
+    profile = _google_profile(payload)
+    if profile["email"] != user["email"]:
+        raise HTTPException(409, "Choose the Google account with the same email address.")
+    try:
+        result = await db.users.update_one(
+            {"user_id": user["user_id"], "google_sub": None,
+             "password_hash": user["password_hash"], "token_version": user.get("token_version")},
+            {"$set": {"google_sub": profile["google_sub"], "picture": profile["picture"],
+                      "google_link_verified": True}, "$inc": {"token_version": 1}},
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, "That Google identity is already linked.") from None
+    if not result.modified_count:
+        raise HTTPException(409, "Account changed or already linked. Sign in again.")
+    await db.user_sessions.delete_many({"user_id": user["user_id"]})
+    return {"message": "Google account linked. Sign in again."}
+
+
+@router.post("/google")
+async def google_sign_in(payload: GoogleAuthReq):
+    """Exchange a verified Google ID token for our own access token."""
+    profile = _google_profile(payload)
 
     user = await db.users.find_one({"google_sub": profile["google_sub"]}, {"_id": 0})
     if not user:
         user = await db.users.find_one({"email": profile["email"]}, {"_id": 0})
     restored = False
     if user:
-        user = await _link_google_profile(user, profile)
+        user = await _check_google_profile(user, profile)
         # Only now, once the Google identity has been checked: a different Google account
         # with the same email must not be able to bring a closed account back.
         try:
@@ -287,6 +320,7 @@ async def google_sign_in(payload: GoogleAuthReq):
             "name": profile["name"],
             "picture": profile["picture"],
             "google_sub": profile["google_sub"],
+            "google_link_verified": True,
             "password_hash": hash_password(payload.password),
             "pro": False,
             "created_at": _now(),
@@ -300,7 +334,7 @@ async def google_sign_in(payload: GoogleAuthReq):
                 user = await db.users.find_one({"email": profile["email"]}, {"_id": 0})
             if not user:
                 raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not create account")
-            user = await _link_google_profile(user, profile)
+            user = await _check_google_profile(user, profile)
 
     await ensure_shop(user)
     body = {
@@ -314,16 +348,19 @@ async def google_sign_in(payload: GoogleAuthReq):
     return body
 
 
-async def _link_google_profile(user, profile):
+async def _check_google_profile(user, profile):
     subject = user.get("google_sub")
     if subject and subject != profile["google_sub"]:
         raise HTTPException(401, "This account is linked to a different Google identity.")
     if not subject and not profile["email_authoritative"]:
         raise HTTPException(401, "Please sign in with your password to access this existing account.")
-    # Compare-and-set prevents concurrent linking from replacing an identity.
+    if not subject or needs_link_recovery(user):
+        raise HTTPException(409, "This account needs a password sign-in. Use Forgot password "
+                                 "to verify access if it was previously linked to Google.")
+    # A sign-in can refresh a picture, but only explicit linking can bind an identity.
     updated = await db.users.update_one(
         {"user_id": user["user_id"], "google_sub": subject},
-        {"$set": {"google_sub": profile["google_sub"], "picture": profile["picture"]}},
+        {"$set": {"picture": profile["picture"]}},
     )
     if not updated.matched_count:
         raise HTTPException(409, "Account sign-in changed. Please try again.")
@@ -381,19 +418,15 @@ async def reset_password(payload: ResetPasswordReq):
     if result.modified_count == 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That reset link is invalid or has expired.")
 
-    owner = await db.users.find_one({"user_id": record["user_id"]}, {"_id": 0})
     await db.users.update_one(
         {"user_id": record["user_id"]},
         {"$set": {
             "password_hash": hash_password(payload.password),
             "password_changed_at": datetime.now(timezone.utc).isoformat(),
-            # Closes what the comment below used to concede: bearer tokens
-            # issued before a reset kept working until they expired, so
-            # somebody resetting a password BECAUSE it was compromised left
-            # the other party logged in for up to JWT_EXPIRY_DAYS. That is
-            # the one situation where a reset most needs to mean something.
-            "token_version": int((owner or {}).get("token_version") or 0) + 1,
-        }},
+            # Only someone with the mailbox reset link can replace a
+            # password inherited from the old automatic linking flow.
+            "google_link_verified": True,
+        }, "$inc": {"token_version": 1}},
     )
     # Server-side sessions go too, so a stolen cookie stops working.
     await db.user_sessions.delete_many({"user_id": record["user_id"]})
@@ -455,8 +488,9 @@ async def change_password(
         )
 
     version = int(user.get("token_version") or 0) + 1
-    await db.users.update_one(
-        {"user_id": user["user_id"]},
+    changed = await db.users.update_one(
+        {"user_id": user["user_id"], "password_hash": user["password_hash"],
+         "token_version": user.get("token_version")},
         {"$set": {
             "password_hash": hash_password(payload.new_password),
             "password_changed_at": datetime.now(timezone.utc).isoformat(),
@@ -464,6 +498,8 @@ async def change_password(
             "token_version": version,
         }},
     )
+    if not changed.modified_count:
+        raise _INVALID_CREDENTIALS
     await db.user_sessions.delete_many({"user_id": user["user_id"]})
 
     # A fresh token for THIS device, issued after the cutoff. Without it the

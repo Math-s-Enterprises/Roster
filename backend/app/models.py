@@ -67,6 +67,11 @@ class GoogleAuthReq(BaseModel):
         return value
 
 
+class GoogleLinkReq(BaseModel):
+    credential: str
+    current_password: str
+
+
 class ForgotPasswordReq(BaseModel):
     email: EmailStr
 
