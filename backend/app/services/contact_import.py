@@ -33,6 +33,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
+from app.services.document_limits import RowBudget, UnsupportedFile, workbook_sheets
+
 # Loose on purpose. Rejecting a real address is worse than accepting a wrong
 # one: the wrong one is visible in the preview and reported by dispatch, the
 # rejected one just silently never arrives.
@@ -112,29 +114,16 @@ def read_rows(data: bytes, filename: str) -> List[List[Any]]:
     lower = (filename or "").lower()
     if lower.endswith((".xlsx", ".xlsm", ".xltx")):
         try:
-            import openpyxl
-        except ImportError:  # pragma: no cover
-            raise UnreadableFile("Spreadsheet support is not installed.")
-        try:
-            workbook = openpyxl.load_workbook(
-                io.BytesIO(data), data_only=True, read_only=True)
+            return [row for _, rows in workbook_sheets(data, MAX_ROWS) for row in rows]
+        except UnsupportedFile:
+            raise
         except Exception as exc:
-            raise UnreadableFile(f"That spreadsheet could not be opened: {exc}")
-        rows: List[List[Any]] = []
-        # Every sheet, because a shared file often has one tab per department
-        # and nobody thinks to mention it.
-        for name in workbook.sheetnames:
-            for row in workbook[name].iter_rows(values_only=True):
-                rows.append(list(row))
-                if len(rows) >= MAX_ROWS:
-                    break
-        workbook.close()
-        return rows
+            raise UnreadableFile("That spreadsheet could not be opened.") from exc
 
     text = _decode(data)
     delimiter = "\t" if lower.endswith(".tsv") else ","
     # A one-column paste has no delimiter at all; csv handles that fine.
-    return [row for row in csv.reader(io.StringIO(text), delimiter=delimiter)][:MAX_ROWS]
+    return RowBudget(MAX_ROWS).collect(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
 def _name_and_email(cells: Sequence[Any]) -> Optional[tuple]:
