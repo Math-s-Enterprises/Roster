@@ -147,6 +147,8 @@ async def ensure_indexes() -> None:
     await email_verifications.create_index("expires_at", expireAfterSeconds=0, name="ttl_email_verifications")
 
     await payment_transactions.create_index("session_id", unique=True, name="uniq_stripe_session")
+    await payment_transactions.create_index("stripe_subscription_id", sparse=True)
+    await payment_transactions.create_index([("user_id", 1), ("payment_status", 1)])
 
     log.info("MongoDB indexes ensured")
 
