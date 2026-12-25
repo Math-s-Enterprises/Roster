@@ -28,7 +28,7 @@ from app.security import (
     needs_link_recovery,
     verify_password,
 )
-from app.services import account_deletion, google_auth
+from app.services import account_deletion, billing, google_auth
 from app.services.auth_rate_limit import check_auth_rate_limit
 from app.services.mailer import send_password_reset_email, send_verification_email
 from app.services.shop_service import ensure_shop
@@ -41,14 +41,14 @@ _INVALID_CREDENTIALS = HTTPException(
     status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
 )
 
-def _public_user(user: Dict[str, Any]) -> Dict[str, Any]:
+async def _public_user(user: Dict[str, Any]) -> Dict[str, Any]:
     """Everything safe to send to the browser - never the password hash."""
     return {
         "user_id": user["user_id"],
         "email": user["email"],
         "name": user.get("name"),
         "picture": user.get("picture"),
-        "pro": bool(user.get("pro", False)),
+        "pro": await billing.has_pro(user["user_id"]),
         # Whether there is a password to ask for. An account that signs in with Google
         # only has none, and the delete-account dialog needs to know which to ask.
         "has_password": bool(user.get("password_hash")),
@@ -90,7 +90,7 @@ async def _register(email: str, name: str, password_hash: str, shop_name: Option
     await ensure_shop(document)
     return {
         "token": create_access_token(user_id, document.get("token_version", 0)),
-        "user": _public_user(document),
+        "user": await _public_user(document),
     }
 
 
@@ -251,7 +251,7 @@ async def login(payload: LoginReq):
         "token": create_access_token(
             user["user_id"], user.get("token_version", 0),
         ),
-        "user": _public_user(user),
+        "user": await _public_user(user),
     }
     if restored:
         body["restored"] = True        # the screen says so; absent otherwise
@@ -341,7 +341,7 @@ async def google_sign_in(payload: GoogleAuthReq):
         "token": create_access_token(
             user["user_id"], user.get("token_version", 0),
         ),
-        "user": _public_user(user),
+        "user": await _public_user(user),
     }
     if restored:
         body["restored"] = True
@@ -513,7 +513,7 @@ async def change_password(
 
 @router.get("/me")
 async def me(user: Dict[str, Any] = Depends(get_current_user)):
-    return _public_user(user)
+    return await _public_user(user)
 
 
 @router.get("/providers")
