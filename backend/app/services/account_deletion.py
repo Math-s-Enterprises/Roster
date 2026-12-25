@@ -57,6 +57,7 @@ import stripe
 from pydantic import BaseModel
 
 from app import config, db
+from app.services.billing import PRO_PLANS
 
 log = logging.getLogger("roster.account_deletion")
 
@@ -268,6 +269,13 @@ async def request_deletion(user: Dict[str, Any]) -> datetime:
     """
     user_id = user["user_id"]
     await cancel_billing(user_id)
+    # Restoration can happen before the Stripe cancellation webhook arrives.
+    # Invalidate Pro checkouts now, including in-flight confirmations.
+    await db.payment_transactions.update_many(
+        {"user_id": user_id, "lookup_key": {"$in": PRO_PLANS}},
+        {"$set": {"subscription_status": "canceled", "paid_until": 0},
+         "$inc": {"revision": 1}},
+    )
     now = _now()
     scheduled = parse_when(user.get("deletion_scheduled_for")) or now + timedelta(days=GRACE_DAYS)
     await db.users.update_one(

@@ -907,6 +907,15 @@ class TestBillingIsCancelledFirst:
         delete(client, token)
         assert sorted(c for c in stripe.calls) == [("cancel", "sub_1"), ("cancel", "sub_2")]
 
+    def test_restoring_before_the_webhook_does_not_restore_pro(self, client, stripe):
+        token = register(client)
+        self.pay(client, token, session_id="cs_paid", stripe_subscription_id="sub_paid",
+                 lookup_key="roster_pro_monthly", subscription_status="active",
+                 checkout_verified=True, paid_until=4102444800)
+        assert me(client, token).json()["pro"] is True
+        assert delete(client, token).status_code == 200
+        assert login(client).json()["user"]["pro"] is False
+
     def test_the_subscription_is_cancelled_while_the_data_still_exists(self, client, stripe):
         """Billing first, so a failure there can stop the deletion."""
         token = register(client)
