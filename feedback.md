@@ -2367,3 +2367,23 @@ existing generation path, so automatic constraints and resulting coverage gaps
 are still handled there. Tests exercise group and date boundaries, range
 merging, the empty and failed summaries, and explicit confirmation. This is
 change three in the uncommitted batch.
+
+## 49. Google linking, document imports and paid access
+
+The security review found that linking by email could keep a password
+chosen by someone else. Google sign-in now checks the bound subject. An
+explicit link requires an authenticated user, the current password and the
+matching Google credential. Old Google signups with passwords and automatic
+links are indistinguishable, so both need one email reset. New Google
+signups still choose a password before the account is created.
+
+The existing upload byte caps could not bound an expanded workbook or the
+pixels in a rendered PDF. Roster and contact imports now share workbook
+limits and a separate process with a timeout and memory ceiling. Tests
+exercise sparse sheets, PDF area and access from a second shop during parsing.
+
+Checkout completion could grant access before settlement and the old Pro
+flag survived expiry. Both the profile and roster generation now use the
+verified transaction and paid invoice period. Tests cover failed and delayed
+payments, stale events, renewal, expiry and reopening an account before its
+cancellation webhook arrives. Only Pro checkouts are invalidated on closure.
