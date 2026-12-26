@@ -71,9 +71,11 @@ Before upgrading an installation that uses Google sign-in, check that password
 reset email works (`RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`). Accounts
 with both a Google identity and a password from before this release require
 one mailbox reset. Old Google signups and automatic links have the same stored
-fields, so both require recovery. Password-only accounts can link Google through
-`POST /api/auth/google/link` using an authenticated session, `current_password`
-and a Google `credential` for the same address. Linking signs out all devices.
+fields, so both require recovery. When Google sign-in is enabled, password-only
+accounts can choose **Settings → Link Google** and confirm their current password.
+The `POST /api/auth/google/link` endpoint requires an authenticated session,
+`current_password` and a Google `credential` for the same address. Linking signs
+out all devices.
 
 For paid plans set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Route the
 following Stripe events to `POST /api/stripe/webhook` so closed browser tabs,

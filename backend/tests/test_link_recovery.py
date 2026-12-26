@@ -57,3 +57,44 @@ def test_old_mixed_account_requires_recovery_and_revokes_prior_access(client, mo
     assert client.get("/api/auth/me", headers=auth(token)).status_code == 401
     assert client.post("/api/auth/login", json=password).status_code == 401
     assert client.post("/api/auth/google", json=credential).status_code == 200
+
+
+def test_google_only_sign_in_returns_the_same_account(client, monkeypatch):
+    monkeypatch.setattr(google_auth, "verify_id_token", profile)
+
+    asyncio.run(db.users.insert_one({"user_id": "legacy", **profile("subject")}))
+
+    def sign_in():
+        return client.post("/api/auth/google", json={"credential": "subject"}).json()["user"]
+
+    assert sign_in()["user_id"] == sign_in()["user_id"]
+
+
+def test_concurrent_signup_is_not_an_authorization_to_link(client, monkeypatch):
+    monkeypatch.setattr(google_auth, "verify_id_token", profile)
+    register(client)
+    original = db.users.find_one
+    reads = 0
+
+    async def concurrent_signup(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return None if reads <= 2 else await original(*args, **kwargs)
+
+    monkeypatch.setattr(db.users, "find_one", concurrent_signup)
+    assert client.post("/api/auth/google", json={
+        "credential": "subject", "password": "signup-password",
+    }).status_code == 409
+
+
+def test_a_google_subject_cannot_be_linked_to_a_second_account(client, monkeypatch):
+    monkeypatch.setattr(google_auth, "verify_id_token", profile)
+    token = register(client)
+    asyncio.run(db.users.insert_one({
+        "user_id": "other", "google_sub": "subject", "email": "previous@example.com",
+    }))
+    result = client.post("/api/auth/google/link", headers=auth(token), json={
+        "credential": "subject", "current_password": "password123",
+    })
+    assert result.status_code == 409
+    assert client.get("/api/auth/me", headers=auth(token)).json()["google_linked"] is False

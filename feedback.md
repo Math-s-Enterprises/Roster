@@ -1178,38 +1178,25 @@ first locate their configuration and verify the bundle they actually serve.
 
 ---
 
-## 17. One working checkout for VS Code, Codex and Docker
+## 17. Official workspace for VS Code, Codex and Docker
 
-Both the Desktop folder and `C:\Users\anees\Roster` are Git repositories at
-the same original commit. Folder naming was not evidence of a ZIP-only checkout.
-Docker files existed on `add-docker-setup`, not on the checked-out `main` branch.
-The user authorised committing all pending fixes and transferring them through
-Git, preserving both copies and the MongoDB backup. The fixes were committed in
-Desktop, then cherry-picked onto `working-fixes-docker`, based on the existing
-Docker branch, in `C:\Users\anees\Roster`. Nothing was pushed.
+**Use `C:\Users\anees\Roster` for development, reviews and testing.**
+Aneesh confirmed this is the primary workspace. The Desktop repository is a
+separate historical checkout. Changes there do not reach Docker. Check the
+active branch and uncommitted changes before working. A saved local branch
+does not change what the running containers serve.
 
-**Use `C:\Users\anees\Roster` for subsequent work.** Open that folder in VS Code
-and Codex. Do not keep editing Desktop and assume Docker sees it. Docker inspect
-confirmed both running services mount this working checkout into `/app`; the
-existing frontend polling and backend reload are already configured correctly.
-Fetching the served frontend bundle after transfer confirmed both app dialogs
-were present, and all six frontend tests passed inside the running container.
+See [Docker development](docs/DOCKER_DEVELOPMENT.md) for the distinction
+between Atlas and the local MongoDB volume. Verify the mounts and database
+target before testing. Keep private settings and backups outside Git.
 
-The first container backend test failed at setup because `mongomock_motor` was
-missing. The API tests already require it and the Desktop venv already had it;
-it was absent from requirements. It is now declared alongside pytest so a clean
-Docker build can run the same isolated tests. No database migration, backup
-deletion, environment-secret copying or new Docker volume is required.
+### Previous Docker setup
 
-After rebuilding only the backend service, the full backend suite completed
-successfully inside Docker with the existing expected failure. Backend health
-returned `ok`, both source mounts still pointed at the working checkout, and
-MongoDB stayed healthy on its original volume. VS Code was opened on this folder.
-The earlier Docker-unavailable finding applied to the sandbox's PATH; the normal
-host environment exposes Docker Desktop's CLI. Check the actual host before
-concluding the user's installation is missing.
-
----
+During the earlier transfer, fixes made on Desktop were cherry-picked onto
+`working-fixes-docker` in the Docker repository. Both copies and the MongoDB
+backup were preserved. The frontend and backend were verified against the
+Docker checkout at that time. The backend tests required `mongomock_motor`,
+which is now a declared dependency.
 
 ## 18. Leavers need an action, not advice buried in a removal prompt
 
@@ -2387,3 +2374,15 @@ flag survived expiry. Both the profile and roster generation now use the
 verified transaction and paid invoice period. Tests cover failed and delayed
 payments, stale events, renewal, expiry and reopening an account before its
 cancellation webhook arrives. Only Pro checkouts are invalidated on closure.
+
+## 50. Keep the Desktop fixes together with the Docker workspace changes
+
+The Docker repository already includes the protections in §49. Keep its
+theme controls and the Settings action for linking Google together. Hide
+that action once a Google identity is linked. Limit linking to five attempts
+per 15 minutes and refuse the link if account deletion started while the
+request was in progress.
+
+The mounted backend can reload changes against shared Atlas. Test a separate
+source copy with networking disabled before activating it. Keep the running
+checkout and its local changes intact when saving a branch for review.

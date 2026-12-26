@@ -239,7 +239,7 @@ async def upload_roster_file(
 async def import_capabilities():
     """Which upload formats this deployment can actually read.
 
-    Spreadsheets and CSV are always available - they are parsed in-process.
+    Spreadsheets and CSV are always available without an AI service.
     PDFs additionally need `pymupdf` to rasterise pages, and both PDFs and
     photos need an LLM key to read the resulting image.
 
