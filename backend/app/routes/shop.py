@@ -18,6 +18,8 @@ from app.services.scheduler import (
 )
 from app.services import availability as avail
 from app.services import contact_import
+from app.services.document_limits import UnsupportedFile
+from app.services.document_worker import parse_document
 from app.services import demand as demand_service
 from app.services import holiday_balance
 from app.services import hierarchy as hierarchy_service
@@ -577,8 +579,9 @@ async def preview_contacts(
             "a document.",
         )
     try:
-        rows = contact_import.parse(data, file.filename or "")
-    except contact_import.UnreadableFile as exc:
+        parsed = await parse_document("contacts", data, file.filename or "")
+        rows = [contact_import.ContactRow(**row) for row in parsed]
+    except UnsupportedFile as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc))
 
     if not rows:

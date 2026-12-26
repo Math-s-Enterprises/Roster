@@ -1004,11 +1004,20 @@ class TestSickOnApprovedRoster:
             "employee_id": list(ids.values())[0], "day": "sun",
         }, headers=auth(token)).status_code in (404, 422)
 
-    def test_the_sick_balance_report_reflects_it(self, client):
+    def test_the_sick_balance_report_reflects_it(self, client, monkeypatch):
+        from app.services import sick_balance
+
         token = register(client)
-        roster, _, _ = self._approved_week(client, token)
+        roster, week, _ = self._approved_week(client, token)
         shift = self._a_shift(client, token, roster["roster_id"])
 
+        # Near New Year the future roster can fall in the next leave year.
+        class ReportDate(date):
+            @classmethod
+            def today(cls):
+                return cls.fromisoformat(week)
+
+        monkeypatch.setattr(sick_balance, "date", ReportDate)
         client.put("/api/shop", json={"paid_sick_days": 5}, headers=auth(token))
         client.post(f"/api/rosters/{roster['roster_id']}/sick", json={
             "employee_id": shift["employee_id"], "day": shift["day"],

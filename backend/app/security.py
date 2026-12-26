@@ -145,17 +145,26 @@ async def get_current_user(
             user = await db.users.find_one(
                 {"user_id": claims["user_id"]}, {"_id": 0},
             )
-            if user and _token_still_valid(claims, user) and not _is_closed(user):
+            if (user and _token_still_valid(claims, user) and not _is_closed(user)
+                    and not needs_link_recovery(user)):
                 return user
 
     if session_token:
         session = await db.user_sessions.find_one({"session_token": session_token}, {"_id": 0})
         if session and _session_is_live(session):
             user = await db.users.find_one({"user_id": session["user_id"]}, {"_id": 0})
-            if user and not _is_closed(user):
+            if (user and not _is_closed(user) and not needs_link_recovery(user)
+                    and session.get("token_version", 0) == user.get("token_version", 0)):
                 return user
 
     raise _UNAUTHENTICATED
+
+
+def needs_link_recovery(user: Dict[str, Any]) -> bool:
+    # Older Google signups and automatic links have the same stored fields.
+    # Only a mailbox reset can establish who controls the inherited password.
+    return bool(user.get("google_sub") and user.get("password_hash")
+                and not user.get("google_link_verified"))
 
 
 def _is_closed(user: Dict[str, Any]) -> bool:

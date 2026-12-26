@@ -84,10 +84,14 @@ def test_third_party_email_cannot_take_over_password_account(client, monkeypatch
         'email': 'owner@example.com', 'password': 'password123'}).status_code == 200
 
 
-def test_authoritative_email_links_but_other_subject_cannot_replace_it(client, monkeypatch):
-    register(client)
-    linked = google(client, monkeypatch, email_authoritative=True)
+def test_explicit_link_preserves_the_original_google_subject(client, monkeypatch):
+    token = register(client)
+    assert google(client, monkeypatch, email_authoritative=True).status_code == 409
+    linked = client.post('/api/auth/google/link', headers=auth(token), json={
+        'credential': 'verified-by-test', 'current_password': 'password123',
+    })
     assert linked.status_code == 200
+    linked = google(client, monkeypatch)
     assert google(client, monkeypatch, google_sub='google-other',
                   email_authoritative=True).status_code == 401
     assert google(client, monkeypatch).json()['user']['user_id'] == linked.json()['user']['user_id']
@@ -121,10 +125,14 @@ def test_concurrent_signup_still_requires_safe_google_link(client, monkeypatch):
 def test_google_link_refuses_identity_changed_during_update(client, monkeypatch):
     from app import db
     from pymongo.results import UpdateResult
-    register(client)
+    token = register(client)
+    assert google(client, monkeypatch, email_authoritative=True).status_code == 409
     monkeypatch.setattr(db.users, 'update_one',
                         AsyncMock(return_value=UpdateResult({'n': 0, 'nModified': 0}, True)))
-    assert google(client, monkeypatch, email_authoritative=True).status_code == 409
+    response = client.post('/api/auth/google/link', headers=auth(token), json={
+        'credential': 'verified-by-test', 'current_password': 'password123',
+    })
+    assert response.status_code == 409
 
 
 def test_google_subject_uniqueness_is_enforced_by_database(client):
@@ -174,5 +182,3 @@ def test_oversized_upload_is_bounded_before_parsing(client, monkeypatch, path, l
     response = client.post(path, headers=auth(token), files={'file': ('roster.csv', b'x', 'text/csv')})
     assert response.status_code == 413
     assert sizes == [limit + 1]
-
-

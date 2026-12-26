@@ -26,8 +26,11 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.services import llm
-from app.services.roster_import import ParsedWeek, parse_sheet, parse_workbook_rows
+from app.services.document_limits import RowBudget, UnsupportedFile, workbook_sheets
+from app.services.document_worker import parse_document
+from app.services.roster_import import (
+    ParsedAbsence, ParsedShift, ParsedWeek, parse_sheet, parse_sheet_weeks,
+)
 
 log = logging.getLogger("roster.file_import")
 
@@ -38,6 +41,9 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # Each PDF page becomes one model call, so a mistakenly uploaded 200-page
 # document would be slow and expensive.
 MAX_PDF_PAGES = 30
+MAX_PAGE_PIXELS = 10_000_000
+MAX_PDF_PIXELS = 64_000_000
+MAX_PNG_BYTES = 24 * 1024 * 1024
 
 # 2x scale: roster text is small and renders illegibly at native resolution,
 # but going higher inflates the image without improving the read.
@@ -51,10 +57,6 @@ PDF_EXTENSIONS = (".pdf",)
 SUPPORTED_EXTENSIONS = (
     SPREADSHEET_EXTENSIONS + CSV_EXTENSIONS + IMAGE_EXTENSIONS + PDF_EXTENSIONS
 )
-
-
-class UnsupportedFile(ValueError):
-    """The upload is not a file type we can read."""
 
 
 @dataclass
@@ -102,7 +104,6 @@ def detect_kind(filename: str, content_type: str = "") -> str:
 # ---------------------------------------------------------------------------
 def _read_spreadsheet(data: bytes, year: int) -> Tuple[List[ParsedWeek], int]:
     import olefile
-    import openpyxl
 
     # Encrypted OOXML is an OLE container, not the ZIP that openpyxl expects.
     if data.startswith(olefile.MAGIC):
@@ -113,13 +114,11 @@ def _read_spreadsheet(data: bytes, year: int) -> Tuple[List[ParsedWeek], int]:
                     "without password protection, then upload that copy."
                 )
 
-    workbook = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
-    sheets = [
-        (name, [list(row) for row in workbook[name].iter_rows(values_only=True)])
-        for name in workbook.sheetnames
-    ]
-    workbook.close()
-    return parse_workbook_rows(sheets, year), len(sheets)
+    weeks = []
+    count = 0
+    for count, (name, rows) in enumerate(workbook_sheets(data), start=1):
+        weeks.extend(parse_sheet_weeks(name, rows, year))
+    return weeks, count
 
 
 def _read_csv(data: bytes, filename: str, year: int) -> List[ParsedWeek]:
@@ -137,7 +136,7 @@ def _read_csv(data: bytes, filename: str, year: int) -> List[ParsedWeek]:
         raise UnsupportedFile("Could not decode that file as text.")
 
     delimiter = "\t" if filename.lower().endswith(".tsv") else ","
-    rows = [row for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    rows = RowBudget().collect(csv.reader(io.StringIO(text), delimiter=delimiter))
     # A CSV is one sheet, and its name is the only place a date can come from.
     return [parse_sheet(filename.rsplit(".", 1)[0], rows, year)]
 
@@ -153,21 +152,28 @@ def _pdf_to_images(data: bytes) -> List[bytes]:
             "PDF support needs the 'pymupdf' package. Run: pip install -r requirements.txt"
         )
 
-    document = pymupdf.open(stream=data, filetype="pdf")
-    if document.page_count > MAX_PDF_PAGES:
-        document.close()
-        raise UnsupportedFile(
-            f"That PDF has {document.page_count} pages; the limit is {MAX_PDF_PAGES}. "
-            f"Split it or upload the roster pages only."
-        )
-
     matrix = pymupdf.Matrix(PDF_RENDER_SCALE, PDF_RENDER_SCALE)
-    images = [
-        document.load_page(number).get_pixmap(matrix=matrix).tobytes("png")
-        for number in range(document.page_count)
-    ]
-    document.close()
-    return images
+    with pymupdf.open(stream=data, filetype="pdf") as document:
+        if not 1 <= document.page_count <= MAX_PDF_PAGES:
+            raise UnsupportedFile(f"Upload a PDF with 1 to {MAX_PDF_PAGES} pages.")
+        remaining = MAX_PDF_PIXELS
+        for page in document:
+            bounds = (page.rect * matrix).irect
+            pixels = bounds.width * bounds.height
+            remaining -= pixels
+            if (bounds.is_empty or bounds.is_infinite or max(bounds.width, bounds.height) > 8192
+                    or pixels > MAX_PAGE_PIXELS or remaining < 0):
+                raise UnsupportedFile("PDF pages are too large. Reduce their size or split the file.")
+
+        images = []
+        available = MAX_PNG_BYTES
+        for page in document:
+            image = page.get_pixmap(matrix=matrix).tobytes("png")
+            available -= len(image)
+            if available < 0:
+                raise UnsupportedFile("Rendered PDF is too large. Split the file.")
+            images.append(image)
+        return images
 
 
 async def _read_images(
@@ -175,6 +181,8 @@ async def _read_images(
     *, week_start: Optional[str] = None,
 ) -> Tuple[List[ParsedWeek], List[str]]:
     """OCR each image into a week. One bad page does not lose the others."""
+    from app.services import llm
+
     weeks: List[ParsedWeek] = []
     notes: List[str] = []
 
@@ -345,17 +353,23 @@ async def parse_upload(
     kind = detect_kind(filename, content_type)
     known_names = known_names or []
 
-    if kind == "spreadsheet":
-        weeks, sheets = _read_spreadsheet(data, year)
+    if kind in ("spreadsheet", "csv"):
+        result = await parse_document(kind, data, filename, year)
+        weeks = []
+        for raw in result["weeks"]:
+            raw["shifts"] = [ParsedShift(**shift) for shift in raw["shifts"]]
+            raw["absences"] = [ParsedAbsence(**item) for item in raw["absences"]]
+            weeks.append(ParsedWeek(**raw))
         return ImportResult(
-            weeks=_apply_week_start_fallback(weeks, week_start), kind=kind, pages=sheets
+            weeks=_apply_week_start_fallback(weeks, week_start), kind=kind, pages=result["pages"]
         )
 
-    if kind == "csv":
-        weeks = _read_csv(data, filename, year)
-        return ImportResult(weeks=_apply_week_start_fallback(weeks, week_start), kind=kind)
-
-    images = _pdf_to_images(data) if kind == "pdf" else [data]
+    images = [data]
+    if kind == "pdf":
+        from app.services import llm
+        if not llm.enabled:
+            raise llm.LLMUnavailable("AI features are disabled.")
+        images = await parse_document(kind, data, filename, year)
     weeks, notes = await _read_images(images, known_names, year, week_start=week_start)
     weeks = _apply_week_start_fallback(weeks, week_start)
     return ImportResult(

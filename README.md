@@ -65,6 +65,32 @@ Optional: `ANTHROPIC_API_KEY`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`,
 `STRIPE_SECRET_KEY`. See `backend/.env.example` for the full list and what
 each one switches on.
 
+### Account recovery and billing
+
+Before upgrading an installation that uses Google sign-in, check that password
+reset email works (`RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`). Accounts
+with both a Google identity and a password from before this release require
+one mailbox reset. Old Google signups and automatic links have the same stored
+fields, so both require recovery. Password-only accounts can link Google through
+`POST /api/auth/google/link` using an authenticated session, `current_password`
+and a Google `credential` for the same address. Linking signs out all devices.
+
+For paid plans set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Route the
+following Stripe events to `POST /api/stripe/webhook` so closed browser tabs,
+renewals and cancellations are handled.
+
+- `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+  `checkout.session.async_payment_failed`, `checkout.session.expired`
+- `customer.subscription.updated`, `customer.subscription.deleted`,
+  `customer.subscription.paused`, `customer.subscription.resumed`
+- `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`,
+  `invoice.voided`, `invoice.marked_uncollectible`
+
+Pro expires locally at the paid term's end even when delivery stops.
+The first entitlement check revalidates older paid transactions with Stripe.
+Access based solely on a legacy `users.pro` flag no longer qualifies.
+`BILLING_ENFORCED` controls whether the free roster limit applies.
+
 ## Layout
 
 ```

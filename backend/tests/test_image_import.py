@@ -1,6 +1,8 @@
 """Photo imports respect the manager's date and never hide incomplete reads."""
 import asyncio
 import json
+from dataclasses import asdict
+from unittest.mock import AsyncMock
 from types import SimpleNamespace
 
 import pytest
@@ -86,7 +88,8 @@ def test_a_selected_day_is_normalised_to_monday_without_an_undated_warning(monke
 ])
 def test_single_page_pdf_uses_the_selected_week_but_multi_page_dates_are_preserved(monkeypatch, pages, expected):
     stub_anthropic(monkeypatch, json.dumps(roster_response()))
-    monkeypatch.setattr(file_import, "_pdf_to_images", lambda _: [b"test"] * pages)
+    monkeypatch.setattr(llm, "enabled", True)
+    monkeypatch.setattr(file_import, "parse_document", AsyncMock(return_value=[b"test"] * pages))
     result = asyncio.run(file_import.parse_upload(
         "roster.pdf", b"test", week_start="2026-10-26",
     ))
@@ -102,7 +105,9 @@ def test_a_photo_without_a_selected_week_keeps_its_read_date(monkeypatch):
 def test_dated_spreadsheet_weeks_are_not_overwritten(monkeypatch):
     weeks = [file_import._week_from_ocr(roster_response(date), "sheet", 2026)
              for date in ("2026-10-05", "2026-10-12")]
-    monkeypatch.setattr(file_import, "_read_spreadsheet", lambda *_: (weeks, 2))
+    monkeypatch.setattr(file_import, "parse_document", AsyncMock(return_value={
+        "weeks": [asdict(week) for week in weeks], "pages": len(weeks),
+    }))
     result = asyncio.run(file_import.parse_upload(
         "history.xlsx", b"test", week_start="2026-10-26",
     ))
@@ -119,7 +124,9 @@ def test_preview_explains_selected_and_existing_dates_without_changing_assignmen
 ):
     weeks = [file_import._week_from_ocr(roster_response(value), f"sheet {i}", 2026)
              for i, value in enumerate(dates)]
-    monkeypatch.setattr(file_import, "_read_spreadsheet", lambda *_: (weeks, len(weeks)))
+    monkeypatch.setattr(file_import, "parse_document", AsyncMock(return_value={
+        "weeks": [asdict(week) for week in weeks], "pages": len(weeks),
+    }))
     response = client.post("/api/imports", headers=auth(register(client)),
         files={"file": ("roster.xlsx", b"fixture", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
         data={"week_start": "2026-10-26"})
@@ -208,7 +215,8 @@ def test_one_unreadable_pdf_page_does_not_lose_other_dated_weeks(monkeypatch):
         return roster_response("2026-10-12")
 
     monkeypatch.setattr(llm, "ocr_roster_bytes", read)
-    monkeypatch.setattr(file_import, "_pdf_to_images", lambda _: [b"bad", b"good"])
+    monkeypatch.setattr(llm, "enabled", True)
+    monkeypatch.setattr(file_import, "parse_document", AsyncMock(return_value=[b"bad", b"good"]))
     result = asyncio.run(file_import.parse_upload(
         "roster.pdf", b"test", week_start="2026-10-26",
     ))

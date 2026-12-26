@@ -18,7 +18,7 @@ from app.models import (
     SickReport,
 )
 from app.services import availability as avail
-from app.services import compliance, corrections, llm, mailer, sick_cover
+from app.services import billing, compliance, corrections, llm, mailer, sick_cover
 from app.services import demand as demand_service
 from app.services import training_evidence
 from app.services.age_groups import curfew_reason
@@ -347,7 +347,7 @@ async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope
     department = _selected_department(scope.base_shop, payload.department or scope.department)
     shop = department_service.effective_shop(scope.base_shop, department)
 
-    if config.BILLING_ENFORCED and not scope.user.get("pro"):
+    if config.BILLING_ENFORCED and not await billing.has_pro(scope.user["user_id"]):
         used = await scope.rosters.count()
         if used >= config.FREE_PLAN_ROSTER_LIMIT:
             raise HTTPException(
