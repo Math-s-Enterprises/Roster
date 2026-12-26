@@ -30,7 +30,7 @@ function staffOnLeave(holidays, employees, week) {
   return people;
 }
 
-export default function GenerateReviewDialog({ week, department, pinnedCount, trigger, onClose, onGenerate }) {
+export default function GenerateReviewDialog({ usageLabel, week, department, pinnedCount, trigger, onClose, onGenerate }) {
   const heading = useRef(null);
   const [result, setResult] = useState(null);
   const [retry, setRetry] = useState(0);
@@ -90,6 +90,7 @@ export default function GenerateReviewDialog({ week, department, pinnedCount, tr
                 </li>)}
               </ul>}
             </div>
+            {usageLabel && <p>{usageLabel}. Generating this draft uses one.</p>}
             <ul className="roster-gen-prompts">
               <li>Has all leave for this week been entered?</li>
               <li>Has anyone’s availability, student break, or contract changed?</li>

@@ -2386,3 +2386,30 @@ request was in progress.
 The mounted backend can reload changes against shared Atlas. Test a separate
 source copy with networking disabled before activating it. Keep the running
 checkout and its local changes intact when saving a branch for review.
+
+## 51. Free generations belong to the shop and survive roster deletion
+
+With enforcement on and a limit of one, a single import caused the first
+generation to return 402. Every version, including restored history, was
+being counted. The approved rule charges only a fresh Generate or Regenerate
+that saves a draft under enforced Free billing. Rebalance must start from a
+generated editable draft in the same week and group. A full week requires
+real pins or extras. A day holds the other six days. Neither consumes credit.
+There is no monthly reset. All groups share the allowance. The permanent
+account purge includes usage records, while reopening keeps the balance.
+
+The generation receipt uses unique shop and operation keys plus a unique
+numbered place for free usage. A pending draft stays hidden until its receipt
+is secured. Retrying or reading usage reconciles interrupted saves. Older
+activity logs cannot prove billing status or identify deleted operations.
+Use the dry-run migration described in README.md before any proposed backfill.
+The frontend uses the usage endpoint and retains request keys on ambiguous
+failures, including a memory fallback when session storage is unavailable.
+
+The import regression commits 100 weeks, removes them through the individual
+history endpoint and restores them. In a separate MongoDB 7 test with a limit
+of four, 32 distinct competing saves produced four drafts and 28 refusals.
+32 requests for a single operation produced one draft and 31 replays.
+All 27 backend and seven UI safeguard removals failed their targeted tests,
+including expired workers, missing unique indexes, guessed historical usage,
+retry key reuse, and blocking free rebalances at zero credit.

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { api, errorMessage, CURRENCY } from "@/lib/api";
-import { useAuth } from "@/context/AuthContext";
+import { useGenerationUsage } from "@/lib/generationUsage";
 import { toast } from "sonner";
 import { Sparkles, Check, Zap, Crown } from "lucide-react";
 
@@ -25,7 +25,7 @@ const plans = [
 ];
 
 export default function Pricing() {
-  const { user } = useAuth();
+  const { usage, label } = useGenerationUsage();
   const [busy, setBusy] = useState(null);
 
   const buy = async (lookup_key) => {
@@ -51,7 +51,8 @@ export default function Pricing() {
         </p>
       </div>
 
-      {user?.pro && (
+      {label && <p className="mb-6">{label}</p>}
+      {usage?.pro && (
         <div className="glass rounded-2xl p-5 mb-6 flex items-center gap-3 border border-emerald-500/30">
           <Check size={16} className="text-emerald-400" />
           <div className="text-sm">You're on <span className="neon-text font-medium">Pro</span>, thank you for supporting the app.</div>

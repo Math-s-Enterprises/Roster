@@ -75,7 +75,7 @@ PENDING_FIELDS = ("deletion_requested_at", "deletion_scheduled_for")
 
 SHOP_SCOPED = (
     "employees", "holidays", "fixed_shifts", "ai_rules", "rosters",
-    "activity_logs", "roster_imports", "correction_dismissals",
+    "activity_logs", "roster_imports", "correction_dismissals", "generation_usage",
 )
 USER_SCOPED = ("user_sessions", "password_resets", "payment_transactions")
 SHOPS = "shops"      # found by owner_id

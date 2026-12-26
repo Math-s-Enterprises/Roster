@@ -5,7 +5,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Header, HTTPException, Query, status
 
 from collections import Counter
 
@@ -18,7 +18,8 @@ from app.models import (
     SickReport,
 )
 from app.services import availability as avail
-from app.services import billing, compliance, corrections, llm, mailer, sick_cover
+from app.services import generation_usage as meter
+from app.services import compliance, corrections, llm, mailer, sick_cover
 from app.services import demand as demand_service
 from app.services import training_evidence
 from app.services.age_groups import curfew_reason
@@ -342,19 +343,39 @@ def _next_version(previous: Dict[str, Any] | None) -> str:
 # ---------------------------------------------------------------------------
 # Generation
 # ---------------------------------------------------------------------------
+@router.get("/roster/usage")
+async def generation_usage(scope: ShopScope = CurrentScope):
+    return await meter.usage(scope)
+
+
 @router.post("/roster/generate")
-async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope):
+async def generate_roster(
+    payload: RosterGenReq, scope: ShopScope = CurrentScope,
+    key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
+):
     department = _selected_department(scope.base_shop, payload.department or scope.department)
     shop = department_service.effective_shop(scope.base_shop, department)
 
-    if config.BILLING_ENFORCED and not await billing.has_pro(scope.user["user_id"]):
-        used = await scope.rosters.count()
-        if used >= config.FREE_PLAN_ROSTER_LIMIT:
-            raise HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED,
-                f"Free plan limit reached ({config.FREE_PLAN_ROSTER_LIMIT} rosters). "
-                "Upgrade to Pro to generate more.",
-            )
+    if payload.only_day and not payload.keep_pinned:
+        raise HTTPException(422, "A day rebalance must keep the other days locked.")
+    operation = "request:" + (key or uuid.uuid4().hex)
+    details = meter.request_details(payload, department)
+    if key:
+        saved = await meter.replay(scope, operation, details)
+        if saved:
+            return await get_roster(saved["roster_id"], scope)
+
+    charge = False
+    if config.BILLING_ENFORCED and not payload.keep_pinned:
+        state = await meter.usage(scope)
+        if not state["can_generate"]:
+            saved = await meter.replay(scope, operation, details)
+            if saved:
+                return await get_roster(saved["roster_id"], scope)
+            meter.exhausted(state)
+        charge = not state["pro"]
+        if charge and not key:
+            raise HTTPException(422, "Refresh the app to send an Idempotency-Key for generation.")
 
     # An approved week is closed to both Generate and Rebalance. Both insert a
     # new draft, and the moment that draft is approved the week has two
@@ -405,6 +426,8 @@ async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope
         )
         current = next((r for r in department_versions
                         if not r.get("archived")), None)
+        if not meter.generated(current) or current.get("approved"):
+            raise HTTPException(409, "Rebalance needs an existing generated draft for this week and group.")
         # Extra shifts are held exactly like pins. They are a decision the
         # manager made for a reason the app cannot see - a delivery, a
         # renovation - and a rebalance that quietly removed them would be
@@ -414,6 +437,9 @@ async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope
             if (s.get("pinned") or s.get("extra"))
             and s.get("start") and s.get("end")
         ]
+
+        if not payload.only_day and not locked_shifts:
+            raise HTTPException(409, "Pin a shift or add an extra before rebalancing the week.")
 
         # Rebalancing ONE day freezes the other six by handing every shift on
         # them in as locked. Locking rather than skipping is deliberate:
@@ -507,7 +533,7 @@ async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope
     previous = next(iter(await _department_rosters_for_week(
         scope, payload.week_start, department,
     )), None)
-    roster = await scope.rosters.insert({
+    draft = {
         "roster_id": f"rst_{uuid.uuid4().hex[:12]}",
         "week_start": payload.week_start,
         "version": _next_version(previous),
@@ -528,12 +554,19 @@ async def generate_roster(payload: RosterGenReq, scope: ShopScope = CurrentScope
         "approved": False,
         "department": department,
         "created_at": _now(),
-    })
-
-    await log_activity(
-        scope.shop_id, "roster_generated",
-        f"{department}: generated {roster['version']} for week of {payload.week_start}",
-    )
+    }
+    # Approval or an import can close this week during the optional AI call.
+    if await _approved_for_week(scope, payload.week_start, department):
+        raise HTTPException(409, "This week was approved while the draft was being prepared.")
+    roster, created = await meter.save(scope, draft, operation, details, charge)
+    if created:
+        try:
+            await log_activity(
+                scope.shop_id, "roster_generated",
+                f"{department}: generated {roster['version']} for week of {payload.week_start}",
+            )
+        except Exception:
+            log.exception("Could not log the saved roster generation")
     return _with_current_break_setting(
         roster, shop, employees, external_shifts=external_shifts,
     )

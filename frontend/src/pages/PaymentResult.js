@@ -19,7 +19,7 @@ export function PaymentSuccess() {
     const poll = async () => {
       try {
         const r = await api.get(`/payments/status/${sessionId}`);
-        if (r.data.payment_status === "paid") {
+        if (r.data.payment_status === "paid" && (await api.get("/roster/usage")).data.pro) {
           if (done.current) return;
           done.current = true;
           setStatus("paid");
