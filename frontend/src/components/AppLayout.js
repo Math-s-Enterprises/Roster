@@ -7,6 +7,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useCookieSettings } from "@/components/CookieBanner";
 import { useAuth } from "@/context/AuthContext";
 import { api, mondayOf, ROSTER_GROUP_KEY, SHOP_CHANGED } from "@/lib/api";
+import LinkGoogleDialog from "@/components/LinkGoogleDialog";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
 import DeleteAccountModal from "@/components/DeleteAccountModal";
 import RosterGroupSelect from "@/components/RosterGroupSelect";
@@ -92,7 +93,8 @@ const coversToday = (record) => {
  * it can read the notification list, which only exists inside the provider.
  */
 function Shell() {
-  const { user, logout } = useAuth();
+  const { user, logout, providers } = useAuth();
+  const [linkOpen, setLinkOpen] = useState(false);
   const { unread } = useNotifications();
   const [notesOpen, setNotesOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -317,6 +319,11 @@ function Shell() {
               <DropdownMenuItem data-testid="btn-change-password" className="nv-settings-action" onSelect={() => setPasswordOpen(true)}>
                 <KeyRound aria-hidden="true" /><span>Change password</span><ChevronRight className="nv-settings-arrow" aria-hidden="true" />
               </DropdownMenuItem>
+              {providers.google_client_id && user?.has_password && !user.google_linked && (
+                <DropdownMenuItem data-testid="btn-link-google" className="nv-settings-action" onSelect={() => setLinkOpen(true)}>
+                  <KeyRound aria-hidden="true" /><span>Link Google</span><ChevronRight className="nv-settings-arrow" aria-hidden="true" />
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem data-testid="btn-delete-account" className="nv-settings-action nv-settings-danger" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 aria-hidden="true" /><span>Delete account</span>
               </DropdownMenuItem>
@@ -333,6 +340,8 @@ function Shell() {
             </DropdownMenuContent>
           </DropdownMenu>
           {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} />}
+          {linkOpen && <LinkGoogleDialog clientId={providers.google_client_id} email={user.email}
+            onLinked={signOut} onClose={() => setLinkOpen(false)} />}
           {deleteOpen && <DeleteAccountModal onClose={() => setDeleteOpen(false)} />}
         </div>
       </aside>

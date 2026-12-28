@@ -10,10 +10,12 @@ from tests.test_api import client, register, auth  # noqa: F401
 
 
 @pytest.mark.parametrize('path,limit', [('login', 20), ('google', 20), ('signup', 5),
-                                      ('forgot-password', 5), ('reset-password', 10)])
+                                      ('forgot-password', 5), ('reset-password', 10), ('google/link', 5)])
 def test_auth_attempts_are_limited_even_with_invalid_payload(client, path, limit):
+    # Linking is authenticated. Reach body validation with a valid session.
+    headers = auth(register(client)) if path == "google/link" else {}
     for _ in range(limit):
-        assert client.post('/api/auth/' + path, json={}).status_code == 422
+        assert client.post('/api/auth/' + path, json={}, headers=headers).status_code == 422
     response = client.post('/api/auth/' + path, json={})
     assert response.status_code == 429
     assert int(response.headers['Retry-After']) > 0

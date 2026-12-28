@@ -6,13 +6,16 @@ from a photo are a model's best guess, and quietly importing an approximation
 of a shop's history would poison the very data the scheduler learns from - in
 a way that is close to impossible to detect later.
 """
+import json
 import logging
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
 
 from app import db
 from app.services import file_import, hierarchy, llm
@@ -171,7 +174,7 @@ async def upload_roster_file(
 
     already = {
         r["week_start"]
-        for r in await scope.rosters.find({"historical": True}, limit=500)
+        async for r in scope.rosters.stream({"historical": True})
         if department_service.matches(r, department, scope.shop)
     }
 
@@ -239,7 +242,7 @@ async def upload_roster_file(
 async def import_capabilities():
     """Which upload formats this deployment can actually read.
 
-    Spreadsheets and CSV are always available - they are parsed in-process.
+    Spreadsheets and CSV are always available without an AI service.
     PDFs additionally need `pymupdf` to rasterise pages, and both PDFs and
     photos need an LLM key to read the resulting image.
 
@@ -325,7 +328,10 @@ async def _write_week(
     if not shifts:
         return False, dropped
 
-    await scope.rosters.insert({
+    # A re-upload and a restore can both pass the history check. Mongo's
+    # unique _id settles that race without changing existing history records.
+    roster = {
+        "_id": json.dumps(["history", scope.shop_id, department, week["week_start"]]),
         "roster_id": f"hist_{uuid.uuid4().hex[:12]}",
         "week_start": week["week_start"],
         "version": "v1.0-hist",
@@ -344,7 +350,8 @@ async def _write_week(
         "department": department,
         "source_sheet": week.get("sheet_name"),
         "created_at": datetime.now(timezone.utc).isoformat(),
-    })
+    }
+    await scope.rosters.insert(roster)
     return True, dropped
 
 
@@ -488,7 +495,7 @@ async def commit_import(
 
     already = {
         r["week_start"]
-        for r in await scope.rosters.find({"historical": True}, limit=500)
+        async for r in scope.rosters.stream({"historical": True})
         if department_service.matches(r, department, scope.shop)
     }
 
@@ -498,9 +505,13 @@ async def commit_import(
             skipped_weeks += 1
             continue
 
-        written, dropped = await _write_week(
-            scope, week, name_to_id, import_id, department,
-        )
+        try:
+            written, dropped = await _write_week(
+                scope, week, name_to_id, import_id, department,
+            )
+        except DuplicateKeyError:
+            skipped_weeks += 1
+            continue
         skipped_shifts += dropped
         if written:
             imported += 1
@@ -599,12 +610,8 @@ async def remove_imported_week(roster_id: str, scope: ShopScope = CurrentScope):
             ],
         })
 
-    await scope.rosters.delete_one({"roster_id": roster_id})
-
-    # Noted on the source import so the week can be put back without the
-    # original file. The parsed data is still sitting there; all that is
-    # missing is a way to reach it, and re-uploading is no help to somebody
-    # who deleted the spreadsheet months ago.
+    # Record the recovery information before deleting. Live weeks are hidden
+    # from the restore list, even if a worker stops between writes.
     source = roster.get("source_import")
     restorable = False
     if source:
@@ -613,19 +620,16 @@ async def remove_imported_week(roster_id: str, scope: ShopScope = CurrentScope):
             w.get("week_start") == roster["week_start"]
             for w in record.get("weeks", [])
         ):
-            removed = [
-                w for w in record.get("removed_weeks", [])
-                if w.get("week_start") != roster["week_start"]
-            ]
-            removed.append({
+            await scope.imports.note_removal(source, {
+                "roster_id": roster_id,
                 "week_start": roster["week_start"],
                 "department": department_service.roster_department(roster, scope.shop),
                 "removed_at": datetime.now(timezone.utc).isoformat(),
             })
-            await scope.imports.update_one(
-                {"import_id": source}, {"removed_weeks": removed}
-            )
             restorable = True
+
+    if not await scope.rosters.delete_one({"roster_id": roster_id, "historical": True}):
+        raise HTTPException(404, "That imported week was already removed.")
 
     await log_activity(
         scope.shop_id, "import_week_removed",
@@ -652,11 +656,11 @@ async def list_removed_weeks(
     requested_department = department
     live = {
         (r["week_start"], department_service.roster_department(r, scope.shop))
-        for r in await scope.rosters.find({"historical": True}, limit=500)
+        async for r in scope.rosters.stream({"historical": True})
     }
 
     out: List[Dict[str, Any]] = []
-    for record in await scope.imports.find({"committed": True}, limit=100):
+    async for record in scope.imports.stream({"committed": True}):
         weeks = {w.get("week_start"): w for w in record.get("weeks", [])}
         for note in record.get("removed_weeks", []):
             week = weeks.get(note.get("week_start"))
@@ -719,17 +723,48 @@ async def restore_removed_week(
 
     department = record.get("department") or department_service.DEFAULT_DEPARTMENT
     import_shop = department_service.effective_shop(scope.base_shop, department)
-    clashes = await scope.rosters.find({
-        "week_start": payload.week_start, "historical": True,
-    }, limit=100)
-    clash = next((r for r in clashes
-                  if department_service.matches(r, department, scope.shop)), None)
-    if clash:
+    clashes = scope.rosters.stream({"week_start": payload.week_start, "historical": True})
+    if any([department_service.matches(r, department, scope.shop) async for r in clashes]):
         raise HTTPException(status.HTTP_409_CONFLICT, {
             "message": f"Week of {payload.week_start} is already in your history.",
             "reasons": ["Remove the one that is there before restoring this one."],
         })
 
+    note = next((n for n in record.get("removed_weeks", [])
+                 if n.get("week_start") == payload.week_start), None)
+    if not note or not record.get("committed"):
+        raise HTTPException(409, "Only a removed week from a confirmed upload can be restored.")
+
+    # Claim this week before creating employees. Other weeks remain independent.
+    # An interrupted worker leaves the note intact and the claim expires.
+    claim = f"restoring.{record['weeks'].index(week)}"
+    started = time.time()
+    claimed = await scope.imports.update_one({
+        "import_id": payload.import_id, "committed": True,
+        "removed_weeks": {"$elemMatch": note},
+        "$or": [{claim: {"$exists": False}}, {claim: {"$lt": started - 300}}],
+    }, {claim: started})
+    if not claimed:
+        raise HTTPException(409, "This week is already being restored or was restored.")
+    try:
+        created, dropped = await _restore_week(scope, week, payload.import_id, department, import_shop)
+    except BaseException:
+        await scope.imports.update_one({"import_id": payload.import_id, claim: started}, {}, unset=(claim,))
+        raise
+    await scope.imports.finish_restore(payload.import_id, note, claim, started)
+    await log_activity(
+        scope.shop_id, "import_week_restored",
+        f"Restored imported week of {payload.week_start} from {record.get('filename')}",
+    )
+    return {
+        "ok": True,
+        "week_start": payload.week_start,
+        "shifts_restored": len(week.get("shifts", [])) - dropped,
+        "employees_created": created,
+    }
+
+
+async def _restore_week(scope, week, import_id, department, import_shop):
     employee_records = await scope.employees.find(limit=1000)
     existing = {e["name"].strip().lower(): e for e in employee_records}
     name_to_id: Dict[str, str] = {}
@@ -781,9 +816,12 @@ async def restore_removed_week(
         name_to_id[name] = employee_id
         created.append(name)
 
-    written, dropped = await _write_week(
-        scope, week, name_to_id, payload.import_id, department,
-    )
+    try:
+        written, dropped = await _write_week(
+            scope, week, name_to_id, import_id, department,
+        )
+    except DuplicateKeyError:
+        raise HTTPException(409, "That week is already in your history.") from None
     if not written:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -791,22 +829,7 @@ async def restore_removed_week(
             "an employee, so nothing was restored.",
         )
 
-    await scope.imports.update_one({"import_id": payload.import_id}, {
-        "removed_weeks": [
-            w for w in record.get("removed_weeks", [])
-            if w.get("week_start") != payload.week_start
-        ],
-    })
-    await log_activity(
-        scope.shop_id, "import_week_restored",
-        f"Restored imported week of {payload.week_start} from {record.get('filename')}",
-    )
-    return {
-        "ok": True,
-        "week_start": payload.week_start,
-        "shifts_restored": len(week.get("shifts", [])) - dropped,
-        "employees_created": created,
-    }
+    return created, dropped
 
 
 # Declared last so the literal path is not swallowed by "/{import_id}".

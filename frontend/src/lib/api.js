@@ -97,7 +97,7 @@ api.interceptors.response.use(
   (error) => {
     const status = error.response?.status;
     const url = error.config?.url || "";
-    const isAuthAttempt = /\/auth\/(login|signup|google)$/.test(url);
+    const isAuthAttempt = /\/auth\/(login|signup|google|google\/link)$/.test(url);
     if (status === 401 && !isAuthAttempt) clearToken();
     return Promise.reject(error);
   },

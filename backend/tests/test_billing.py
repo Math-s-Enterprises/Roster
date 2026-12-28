@@ -134,3 +134,25 @@ def test_unsigned_notifications_cannot_grant_access(client, checkout):
     event = {"type": "checkout.session.completed", "data": {"object": session}}
     assert client.post("/api/stripe/webhook", json=event).status_code == 400
     assert not pro(client, headers)
+
+
+def test_restoring_a_closed_account_does_not_restore_canceled_pro(client, checkout, monkeypatch):
+    headers, session, _, send = checkout
+    session["payment_status"] = "paid"
+    send("checkout.session.completed", session)
+    assert pro(client, headers)
+    canceled = []
+    monkeypatch.setattr(stripe.Subscription, "cancel", canceled.append)
+    credentials = {"email": "owner@example.com", "password": "password123"}
+    closed = client.post("/api/auth/delete-account", headers=headers, json={
+        "confirm_email": credentials["email"], "password": credentials["password"],
+    })
+    assert closed.status_code == 200
+    assert canceled == ["sub_1"]
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    send("checkout.session.completed", session)
+    send("customer.subscription.updated", {"id": "sub_1"})
+    restored = client.post("/api/auth/login", json=credentials).json()
+    assert restored["restored"] is True
+    assert restored["user"]["pro"] is False
+    assert generate(client, auth(restored["token"])) == 402

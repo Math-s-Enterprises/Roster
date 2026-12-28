@@ -18,6 +18,8 @@ os.environ.update({
     "DB_NAME": "roster_test",
     "JWT_SECRET": "test-secret-not-used-in-production",
     "ENV": "test",
+    "BILLING_ENFORCED": "false",
+    "FREE_PLAN_ROSTER_LIMIT": "4",
     # Tests must never inherit live integrations from backend/.env. Roster
     # generation otherwise calls Anthropic for its optional summary, making
     # every test slow, network-dependent and potentially billable.

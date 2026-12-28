@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, errorMessage, fmtHours, fmtMoney, mondayOf, ROSTER_GROUP_KEY, announceShopChange } from "@/lib/api";
 import { toast } from "sonner";
 import { CheckCircle2, AlertCircle, Wand2, Sparkles } from "lucide-react";
+import { useGenerationUsage } from "@/lib/generationUsage";
 import ConfirmDialog from "../components/ConfirmDialog";
 
 /**
@@ -138,6 +139,7 @@ const fmtWeek = (weekStart) => {
 };
 
 export default function Dashboard() {
+  const { exhausted, label: usageLabel } = useGenerationUsage();
   const [shop, setShop] = useState(null);
   const [employees, setEmployees] = useState([]);
   const [rosters, setRosters] = useState([]);
@@ -307,8 +309,9 @@ export default function Dashboard() {
         <div>
           <div className="db-eyebrow">SHOP</div>
           <h1 className="db-h1">{shop?.name || "Your shop"}</h1>
+          {usageLabel && <p className="db-sub">{usageLabel}</p>}
           <p className="db-sub">
-            {setupComplete
+            {exhausted ? "You can still edit and rebalance existing generated drafts." : setupComplete
               ? "Everything is set up. Generate this week's roster in one click."
               : outstanding.length > 0
                 ? `Still to do: ${outstanding.slice(0, 3).join(", ")}${outstanding.length > 3 ? `, and ${outstanding.length - 3} more` : ""}.`
@@ -325,9 +328,9 @@ export default function Dashboard() {
             type="button"
             data-testid="btn-generate-roster"
             className="db-btn db-btn-1"
-            onClick={() => navigate(`/roster?week=${nextOpenWeek}&review=generate`)}
+            onClick={() => navigate(exhausted ? "/pricing" : `/roster?week=${nextOpenWeek}&review=generate`)}
           >
-            <Wand2 size={15} strokeWidth={1.8} /> Generate roster
+            <Wand2 size={15} strokeWidth={1.8} /> {exhausted ? "Upgrade to Pro" : "Generate roster"}
           </button>
         </div>
       </header>
@@ -471,13 +474,13 @@ export default function Dashboard() {
 
           {recent.length === 0 ? (
             <div className="db-empty">
-              <span>No rosters yet, generate your first.</span>
+              <span>No rosters yet.</span>
               <button
                 type="button"
                 className="db-btn db-btn-1"
-                onClick={() => navigate(`/roster?week=${nextOpenWeek}&review=generate`)}
+                onClick={() => navigate(exhausted ? "/pricing" : `/roster?week=${nextOpenWeek}&review=generate`)}
               >
-                <Wand2 size={15} strokeWidth={1.8} /> Generate roster
+                <Wand2 size={15} strokeWidth={1.8} /> {exhausted ? "Upgrade to Pro" : "Generate roster"}
               </button>
             </div>
           ) : (

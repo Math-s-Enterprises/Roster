@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, refusalReasons, DAY_LABELS, DAY_SHORT, DAYS, mondayOf, fmtHours, fmtMoney, roleClass, shiftHours, shiftPaidHours, dateForDay, fmtDayDate, externalShiftsByCell } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import { generationRequest, useGenerationUsage } from "@/lib/generationUsage";
 import GenerateReviewDialog from "@/components/GenerateReviewDialog";
 import RosterPrintSheet from "@/components/RosterPrintSheet";
 import { Link, useSearchParams } from "react-router-dom";
@@ -225,9 +226,9 @@ export default function RosterView() {
     return () => { loadRequest.current += 1; };
   }, [load]);
 
-  const totalRosters = rosters.length;
-  const freeLimit = 4;
-  const overLimit = false; // DEV: paywall disabled
+  const { refresh: refreshUsage, label: usageLabel, exhausted: overLimit } = useGenerationUsage();
+  const submitting = useRef(false);
+  const canRebalance = roster && !roster.historical && !roster.archived && !approved;
 
   /**
    * Move a row up or down and remember it.
@@ -308,12 +309,17 @@ export default function RosterView() {
    * without handing back somebody's regular opening.
    */
   const generate = async (keepPinned = false, onlyDay = null) => {
+    if (submitting.current) return;
+    submitting.current = true;
     setGenerating(true);
+    const payload = { week_start: week, department, keep_pinned: keepPinned, only_day: onlyDay };
+    const operation = generationRequest(user?.user_id, payload);
     try {
-      const r = await api.post("/roster/generate", {
-        week_start: week, department, keep_pinned: keepPinned,
-        only_day: onlyDay,
+      const r = await api.post("/roster/generate", payload, {
+        headers: { "Idempotency-Key": operation.key },
       });
+      operation.clear();
+      refreshUsage();
       setRoster(r.data);
       const held = (r.data.shifts || []).filter((s) => s.pinned).length;
       toast.success(
@@ -328,12 +334,14 @@ export default function RosterView() {
       // An approved week is refused outright, and the manager has to unapprove
       // it first - that needs a dialog they act on, not a toast that fades.
       const detail = err.response?.data?.detail;
+      if (err.response?.status < 500 && !detail?.retryable) operation.clear();
+      if (detail?.usage) refreshUsage(detail.usage);
       if (err.response?.status === 409 && detail?.reasons) {
         setRefused(detail);
         return;
       }
       toast.error(errorMessage(err, "Could not generate the roster"));
-    } finally { setGenerating(false); }
+    } finally { submitting.current = false; setGenerating(false); }
   };
 
   /**
@@ -1082,11 +1090,11 @@ export default function RosterView() {
             </button>
           ) : (
             <>
-              {pinnedCount > 0 && (
+              {canRebalance && pinnedCount > 0 && (
                 <button
                   data-testid="btn-rebalance"
                   onClick={() => generate(true)}
-                  disabled={generating || overLimit}
+                  disabled={generating}
                   className="wr-btn wr-btn-1"
                   title={`Re-solve the week, keeping your ${pinnedCount} pinned shift(s)`}
                 >
@@ -1167,19 +1175,19 @@ export default function RosterView() {
         </div>
       </header>
 
-      {overLimit && (
-        <div className="wr-panel no-print" style={{ borderTop: "1px solid var(--t-hairline)" }}>
-          <div className="wr-panel-label">FREE PLAN LIMIT REACHED ({freeLimit} ROSTERS)</div>
-          <p className="wr-panel-say">
-            Upgrade to Pro for unlimited generations, AI learning and multi-department.{" "}
-            <Link className="wr-link" to="/pricing">Upgrade</Link>
-          </p>
+      {usageLabel && (
+        <div className="wr-panel no-print" aria-live="polite">
+          <div className="wr-panel-label">{usageLabel}</div>
+          {overLimit && <p className="wr-panel-say">
+            <Link className="wr-link" to="/pricing">Upgrade to Pro</Link> to generate another roster.
+            You can still edit and rebalance existing generated drafts.
+          </p>}
         </div>
       )}
 
       {!roster ? (
         <div className="wr-empty no-print">
-          No roster for this week yet, press {pinnedCount > 0 ? "Rebalance" : "Generate"} to build one.
+          No roster for this week yet.{!overLimit && " Press Generate to build one."}
         </div>
       ) : (
         <>
@@ -1278,7 +1286,7 @@ export default function RosterView() {
                           {dayGaps.length}h unfilled
                         </button>
                       )}
-                      {!roster.approved && (
+                      {canRebalance && (
                         <button
                           type="button"
                           data-testid={`rebalance-${d}`}
@@ -1595,8 +1603,9 @@ export default function RosterView() {
         </>
       )}
 
-      {!approved && generateReview === reviewTarget && (
+      {!approved && !overLimit && generateReview === reviewTarget && (
         <GenerateReviewDialog
+          usageLabel={usageLabel}
           week={week}
           department={department}
           pinnedCount={pinnedCount}

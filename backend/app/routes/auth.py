@@ -52,6 +52,7 @@ async def _public_user(user: Dict[str, Any]) -> Dict[str, Any]:
         # Whether there is a password to ask for. An account that signs in with Google
         # only has none, and the delete-account dialog needs to know which to ask.
         "has_password": bool(user.get("password_hash")),
+        "google_linked": bool(user.get("google_sub")),
     }
 
 
@@ -281,7 +282,8 @@ async def link_google(payload: GoogleLinkReq, user=Depends(get_current_user)):
     try:
         result = await db.users.update_one(
             {"user_id": user["user_id"], "google_sub": None,
-             "password_hash": user["password_hash"], "token_version": user.get("token_version")},
+             "password_hash": user["password_hash"], "token_version": user.get("token_version"),
+             "deletion_scheduled_for": None},
             {"$set": {"google_sub": profile["google_sub"], "picture": profile["picture"],
                       "google_link_verified": True}, "$inc": {"token_version": 1}},
         )
@@ -354,9 +356,10 @@ async def _check_google_profile(user, profile):
         raise HTTPException(401, "This account is linked to a different Google identity.")
     if not subject and not profile["email_authoritative"]:
         raise HTTPException(401, "Please sign in with your password to access this existing account.")
-    if not subject or needs_link_recovery(user):
-        raise HTTPException(409, "This account needs a password sign-in. Use Forgot password "
-                                 "to verify access if it was previously linked to Google.")
+    if not subject:
+        raise HTTPException(409, "Sign in with your password, then choose Link Google in Settings.")
+    if needs_link_recovery(user):
+        raise HTTPException(409, "Use Forgot password to verify this previously linked account.")
     # A sign-in can refresh a picture, but only explicit linking can bind an identity.
     updated = await db.users.update_one(
         {"user_id": user["user_id"], "google_sub": subject},

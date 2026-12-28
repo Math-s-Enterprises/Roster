@@ -13,6 +13,8 @@ jest.mock("react-router-dom", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() },
 }));
+jest.mock("@/components/GoogleSignInButton", () => ({ onCredential }) =>
+  <button onClick={() => onCredential("test-google-credential")}>Choose Google account</button>);
 jest.mock("@/components/ChangePasswordModal", () => ({ onClose }) => <div role="dialog">Password confirmation<button onClick={onClose}>Close password</button></div>);
 jest.mock("@/components/DeleteAccountModal", () => ({ onClose }) => <div role="dialog">Delete confirmation<button onClick={onClose}>Close deletion</button></div>);
 jest.mock("@/components/RosterGroupSelect", () => () => null);
@@ -168,4 +170,32 @@ test("a first-visit consent banner remains available while the sidebar is mounte
   await mount(); await signIn();
   expect(host.querySelector(".cookie-banner-choices").textContent).toContain("Reject all");
   expect(host.querySelector('[data-testid="btn-settings"]')).not.toBeNull();
+});
+
+
+test("Link Google requires a credential, current password and explicit confirmation", async () => {
+  const fallback = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/auth/providers"
+    ? Promise.resolve({ data: { google: true, google_client_id: "test-client" } }) : fallback(path));
+  api.post.mockResolvedValueOnce({ data: { token: "test-token", user: { ...user, has_password: true } } });
+  await mount();
+  await signIn();
+  api.post.mockClear();
+  await selectSetting("btn-link-google");
+  const dialog = document.querySelector('[role="alertdialog"]');
+  const button = text => [...dialog.querySelectorAll("button")].find(b => b.textContent === text);
+  expect(button("Link Google").disabled).toBe(true);
+  await act(async () => button("Choose Google account").click());
+  expect(button("Link Google").disabled).toBe(true);
+  const input = dialog.querySelector('input[type="password"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "test-password");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(api.post).not.toHaveBeenCalled();
+  await act(async () => button("Link Google").click());
+  expect(api.post).toHaveBeenNthCalledWith(1, "/auth/google/link", {
+    credential: "test-google-credential", current_password: "test-password",
+  });
+  expect(api.post).toHaveBeenNthCalledWith(2, "/auth/logout");
 });

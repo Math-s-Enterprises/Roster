@@ -6,7 +6,7 @@ Limits are per client address and endpoint, counting successful and failed attem
 | Endpoint | Requests | Window |
 |---|---:|---:|
 | Login / Google sign-in | 20 | 60 seconds |
-| Signup / forgot password | 5 | 15 minutes |
+| Signup / forgot password / explicit Google link | 5 | 15 minutes |
 | Reset password | 10 | 60 seconds |
 
 Excess attempts return HTTP 429 and `Retry-After`; database errors fail closed with
@@ -20,28 +20,29 @@ verify `request.client.host` represents the end user. Do not blindly trust arbit
 Without correct ingress configuration everyone may share the proxy's allowance;
 overly broad trust lets attackers spoof addresses. Test this on Railway staging.
 
-Google identities are matched by verified `sub`, with a unique partial database
-index. Matching email alone cannot replace a linked subject. Automatic linking of
-an unlinked account requires Gmail or a verified Google Workspace `hd` claim.
-Other existing accounts must use password sign-in; there is no new self-service
-Google-linking screen. Concurrent signup/link races run the same checks and use a
-compare-and-set update. Existing duplicate Google subjects will prevent the unique
-index from building: investigate them rather than deleting customer accounts.
+Google sign-in looks up the verified Google subject first. New Google users
+choose a password before an account is created. Existing password users can
+choose **Settings → Link Google** and confirm their current password and the
+matching Google identity. A successful link signs out all devices. A unique
+partial index prevents one Google identity being assigned to two users.
+Investigate any existing duplicates before enabling that index.
 
-Roster uploads read at most 25MB + one byte; contact uploads read at most 5MB + one
-byte. Oversized files return 413 before parsing. The multipart framework may spool
-the request to disk before handlers run, so production ingress also needs a body
-size limit and request timeout. These checks do not bound spreadsheet decompression.
+Legacy accounts with a password and a Google identity but no verified link
+marker must confirm mailbox ownership through Forgot password once. This
+includes older dual-credential signups whose origin cannot be distinguished
+from automatic links. Check email delivery before switching. Closed accounts
+remain subject to the existing deletion and restoration window.
 
-Emergent's external script and PostHog bootstrap were removed from the public HTML.
-Google fonts and Google sign-in remain intentionally enabled. No replacement
-analytics or consent system was added.
+Roster uploads read at most 25 MB plus one byte. Contact uploads read at most
+5 MB plus one byte. Spreadsheet, CSV and PDF processing uses short-lived
+workers with time and memory limits. Expanded workbook size, dimensions and
+PDF rendering area are bounded separately. Keep ingress request limits in
+place because multipart files may be spooled before a route runs.
 
-Google verification now allows five seconds of timestamp skew, including expiry,
-while preserving signature, audience and issuer verification. Larger clock errors
-still require server/host time synchronisation. Verification failures return a
-friendly message rather than raw timestamps; certificate transport failures return
-temporary-unavailability errors instead of blaming the credential.
+The consent screen controls Google sign-in scripts, optional preferences and
+external fonts. The old Emergent and PostHog scripts have been removed.
 
-Stripe entitlement handling remains outstanding. These checks are not a completed
-penetration test or dependency vulnerability audit.
+See [account recovery and billing](../README.md#account-recovery-and-billing)
+for Stripe verification and webhook setup. Closing an account revokes local
+subscription access after provider cancellation. Restoring the account
+does not reinstate a canceled subscription.
