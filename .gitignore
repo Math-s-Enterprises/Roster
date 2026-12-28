@@ -92,3 +92,10 @@ credentials.json
 .gstack/
 
 mongo-backup/
+
+# Local worktrees, Docker overrides and private test reports
+/.worktrees/
+compose.local.yml
+compose.local.yaml
+docker-compose.local.yml
+docker-compose.local.yaml

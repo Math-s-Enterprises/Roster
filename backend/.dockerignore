@@ -1,6 +1,20 @@
-﻿venv/
+venv/
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-.env
+
+# Keep local configuration and secrets out of build contexts.
+**/.env
+**/.env.*
+**/*.env
+**/.git
+**/.worktrees
+**/mongo-backup
+**/compose.local.yml
+**/compose.local.yaml
+**/docker-compose.local.yml
+**/docker-compose.local.yaml
+**/*.pem
+**/*.key
+**/credentials.json
