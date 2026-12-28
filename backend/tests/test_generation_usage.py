@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import pytest
 
 from app import config, db
-from app.routes import rosters
+from app.routes import imports, rosters
 from app.services import generation_usage as meter
 from app.tenancy import ScopedCollection
 from ml.migrate_generation_usage import migrate
@@ -35,17 +35,22 @@ def state(client, token):
     return client.get("/api/roster/usage", headers=auth(token)).json()
 
 
-def test_100_imports_bulk_removal_and_restoration_never_touch_credit(client, free):
+def _batch(client, free, count):
     headers = auth(free)
     shop = client.get("/api/shop", headers=headers).json()["shop_id"]
     weeks = [{"week_start": (date(2022, 1, 3) + timedelta(weeks=i)).isoformat(),
               "employees": [{"name": EMPLOYEE["name"]}],
               "shifts": [{"employee_name": EMPLOYEE["name"], "day": "mon",
-                          "start": "09:00", "end": "17:00"}]} for i in range(100)]
+                          "start": "09:00", "end": "17:00"}]} for i in range(count)]
     asyncio.run(db.roster_imports.insert_one({"shop_id": shop, "import_id": "batch",
                                              "filename": "weeks.csv", "weeks": weeks}))
     result = client.post("/api/imports/batch/commit", json={}, headers=headers)
-    assert result.json()["weeks_imported"] == 100
+    assert result.json()["weeks_imported"] == count
+    return headers
+
+
+def test_100_imports_bulk_removal_and_restoration_never_touch_credit(client, free):
+    headers = _batch(client, free, 100)
     assert state(client, free)["remaining"] == 2
     assert post(client, free, "first").status_code == 200
     history = client.get("/api/imports/history", headers=headers).json()
@@ -59,6 +64,118 @@ def test_100_imports_bulk_removal_and_restoration_never_touch_credit(client, fre
         assert restored.status_code == 200
     assert len(client.get("/api/imports/history", headers=headers).json()) == 100
     assert state(client, free)["remaining"] == 1
+
+
+def test_overlapping_removals_and_restores_keep_each_week_independent(client, free, monkeypatch):
+    headers = _batch(client, free, 3)
+    history = client.get("/api/imports/history", headers=headers).json()
+    original = ScopedCollection.find_one
+
+    def overlap(action, rows):
+        # Both workers read the same upload before making any change.
+        gate = asyncio.Event()
+        reads = 0
+
+        async def snapshot(self, *args, **kwargs):
+            nonlocal reads
+            record = await original(self, *args, **kwargs)
+            if self._collection is db.roster_imports:
+                reads += 1
+                if reads == 2:
+                    gate.set()
+                await asyncio.wait_for(gate.wait(), timeout=6)
+            return record
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+            patch.setattr(ScopedCollection, "find_one", snapshot)
+            assert [r.status_code for r in pool.map(action, rows)] == [200, 200]
+
+    def remove(row):
+        return client.delete("/api/imports/history/" + row["roster_id"], headers=headers)
+
+    def restore(row):
+        return client.post("/api/imports/removed/restore", headers=headers,
+                           json={"import_id": "batch", "week_start": row["week_start"]})
+
+    assert restore(history[0]).status_code == 409
+    overlap(remove, history[:2])
+    assert remove(history[2]).status_code == 200
+    assert len(client.get("/api/imports/removed", headers=headers).json()) == 3
+    overlap(restore, history[:2])
+    record = asyncio.run(db.roster_imports.find_one({"import_id": "batch"}))
+    assert [n["week_start"] for n in record["removed_weeks"]] == [history[2]["week_start"]]
+    assert state(client, free)["used"] == 0
+
+
+def test_restore_claim_blocks_duplicate_work_and_releases_after_failure(client, free, monkeypatch):
+    headers = _batch(client, free, 1)
+    row, = client.get("/api/imports/history", headers=headers).json()
+    body = {"import_id": "batch", "week_start": row["week_start"]}
+    endpoint = "/api/imports/removed/restore"
+    assert client.delete("/api/imports/history/" + row["roster_id"], headers=headers).status_code == 200
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def interrupted(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            await asyncio.wait_for(finish.wait(), timeout=6)
+        raise RuntimeError("interrupted")
+
+    async def wait_started():
+        await asyncio.wait_for(started.wait(), timeout=6)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(1) as pool:
+        patch.setattr(imports, "_restore_week", interrupted)
+        first = pool.submit(client.post, endpoint, headers=headers, json=body)
+        client.portal.call(wait_started)
+        try:
+            assert client.post(endpoint, headers=headers, json=body).status_code == 409
+        finally:
+            client.portal.call(finish.set)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            first.result()
+    assert len(calls) == 1
+    assert client.post(endpoint, headers=headers, json=body).status_code == 200
+    assert state(client, free)["remaining"] == 2
+
+
+def test_reupload_racing_restore_can_only_write_one_history_week(client, free, monkeypatch):
+    headers = _batch(client, free, 1)
+    row, = client.get("/api/imports/history", headers=headers).json()
+    body = {"import_id": "batch", "week_start": row["week_start"]}
+    endpoint = "/api/imports/removed/restore"
+    assert client.delete("/api/imports/history/" + row["roster_id"], headers=headers).status_code == 200
+    write = imports._write_week
+
+    async def raced(scope, week, names, source, department):
+        await write(scope, week, names, "reupload", department)
+        return await write(scope, week, names, source, department)
+
+    monkeypatch.setattr(imports, "_write_week", raced)
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
+    assert len(client.get("/api/imports/history", headers=headers).json()) == 1
+    assert state(client, free)["used"] == 0
+
+
+def test_restore_needs_committed_removal_and_recovers_expired_legacy_claim(client, free):
+    headers = _batch(client, free, 1)
+    row, = client.get("/api/imports/history", headers=headers).json()
+    body = {"import_id": "batch", "week_start": row["week_start"]}
+    endpoint = "/api/imports/removed/restore"
+    assert client.delete("/api/imports/history/" + row["roster_id"], headers=headers).status_code == 200
+
+    def change(**values):
+        asyncio.run(db.roster_imports.update_one({"import_id": "batch"}, {"$set": values}))
+
+    change(removed_weeks=[])
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
+    change(removed_weeks=[{"week_start": row["week_start"]}], committed=False)
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
+    change(committed=True, restoring={"0": 1})
+    assert client.post(endpoint, headers=headers, json=body).status_code == 200
+    assert state(client, free)["used"] == 0
 
 
 def test_regeneration_counts_but_retries_and_deletion_cannot_change_credit(client, free):
@@ -157,11 +274,59 @@ def test_solver_and_save_failures_leave_the_full_allowance(client, free, monkeyp
     assert post(client, free, "retry").status_code == 200
 
 
+def test_while_solver_is_busy_the_last_place_is_reserved_but_not_spent(client, free, monkeypatch):
+    monkeypatch.setattr(config, "FREE_PLAN_ROSTER_LIMIT", 1)
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def summary(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            started.set()
+            await asyncio.wait_for(finish.wait(), timeout=6)
+        return "test"
+
+    async def wait_started():
+        await asyncio.wait_for(started.wait(), timeout=6)
+
+    monkeypatch.setattr(rosters.llm, "enabled", True)
+    monkeypatch.setattr(rosters.llm, "summarise_roster", summary)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(post, client, free, "first")
+        client.portal.call(wait_started)
+        try:
+            assert state(client, free)["used"] == 0
+            for key in ("first", "different"):
+                response = post(client, free, key)
+                assert response.status_code == 409
+                assert response.json()["detail"]["retryable"]
+        finally:
+            client.portal.call(finish.set)
+        saved = first.result().json()
+    assert len(calls) == 1
+    assert post(client, free, "first").json()["roster_id"] == saved["roster_id"]
+    assert state(client, free)["used"] == 1
+
+
 @pytest.mark.parametrize("duplicate", [True, False])
 def test_two_workers_compete_for_the_last_free_generation(client, free, monkeypatch, duplicate):
     # Force both requests through the early check before either writes.
     monkeypatch.setattr(config, "FREE_PLAN_ROSTER_LIMIT", 1)
-    save = meter.save
+    reserve = meter.reserve
+    solve = rosters.solve_roster
+    calls = []
+
+    def counted_solver(*args, **kwargs):
+        calls.append("solve")
+        return solve(*args, **kwargs)
+
+    async def summary(*args):
+        calls.append("summary")
+        return "test"
+
+    monkeypatch.setattr(rosters, "solve_roster", counted_solver)
+    monkeypatch.setattr(rosters.llm, "enabled", True)
+    monkeypatch.setattr(rosters.llm, "summarise_roster", summary)
     gate = asyncio.Event()
     entered = 0
 
@@ -171,16 +336,31 @@ def test_two_workers_compete_for_the_last_free_generation(client, free, monkeypa
         if entered == 2:
             gate.set()
         await asyncio.wait_for(gate.wait(), timeout=6)
-        return await save(*args)
+        return await reserve(*args)
 
-    monkeypatch.setattr(meter, "save", simultaneous)
+    monkeypatch.setattr(meter, "reserve", simultaneous)
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda key: post(client, free, key), ["one", "one" if duplicate else "two"]))
     assert sorted(r.status_code for r in results) == ([200, 200] if duplicate else [200, 402])
+    assert calls == ["solve", "summary"]
     if duplicate:
         assert results[0].json()["roster_id"] == results[1].json()["roster_id"]
     assert asyncio.run(db.rosters.count_documents({})) == 1
     assert state(client, free)["used"] == 1
+
+
+def test_approval_during_summary_releases_the_reservation(client, free, monkeypatch):
+    async def approve(*args):
+        async def closed(*args):
+            return {"approved": True}
+        patch.setattr(rosters, "_approved_for_week", closed)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rosters.llm, "enabled", True)
+        patch.setattr(rosters.llm, "summarise_roster", approve)
+        assert post(client, free, "closed").status_code == 409
+    assert asyncio.run(db.generation_usage.count_documents({})) == 0
+    assert state(client, free)["used"] == 0
 
 
 def test_two_unlimited_requests_cannot_save_the_same_operation_twice(client, free, monkeypatch):

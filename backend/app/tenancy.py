@@ -116,6 +116,23 @@ class ScopedCollection:
         return result.deleted_count
 
 
+class ScopedImports(ScopedCollection):
+    """Change one removal without replacing a concurrent change to another week."""
+
+    async def note_removal(self, import_id, note):
+        await self._collection.update_one(
+            self._filter({"import_id": import_id, "removed_weeks.roster_id": {"$ne": note["roster_id"]}}),
+            {"$push": {"removed_weeks": note}},
+        )
+
+    async def finish_restore(self, import_id, note, claim, started):
+        # A later removal of the restored roster has a different roster_id.
+        await self._collection.update_one(
+            self._filter({"import_id": import_id, claim: started}),
+            {"$pull": {"removed_weeks": note}, "$unset": {claim: ""}},
+        )
+
+
 class ScopedRosters(ScopedCollection):
     """A draft is visible only once its generation owns a durable receipt."""
 
@@ -147,7 +164,7 @@ class ShopScope:
         self.rosters = ScopedRosters(db.rosters, self.shop_id)
         self.generation_usage = ScopedCollection(db.generation_usage, self.shop_id)
         self.activity_logs = ScopedCollection(db.activity_logs, self.shop_id)
-        self.imports = ScopedCollection(db.roster_imports, self.shop_id)
+        self.imports = ScopedImports(db.roster_imports, self.shop_id)
         self.correction_dismissals = ScopedCollection(
             db.correction_dismissals, self.shop_id,
         )

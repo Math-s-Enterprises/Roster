@@ -2413,3 +2413,24 @@ of four, 32 distinct competing saves produced four drafts and 28 refusals.
 All 27 backend and seven UI safeguard removals failed their targeted tests,
 including expired workers, missing unique indexes, guessed historical usage,
 retry key reuse, and blocking free rebalances at zero credit.
+
+## 52. Reserve before solving and restore imported weeks independently
+
+Claim the operation key and any free place before history processing, solving
+or requesting a summary. A reservation is temporary. Only a published draft
+uses credit. Release failed preparation immediately, including when a manager
+approves that week during the summary. After a write has started, preserve
+the existing recovery path so a lost acknowledgement cannot cost a second
+generation. Retry a busy operation with its original key.
+
+A batch of history removals can arrive together. Append each removal to the
+source upload before deletion and clear only the matching removal on restore.
+Claim a removed week before creating employees. A failed restore releases its
+claim and a crash leaves it recoverable after five minutes. New history writes
+share one MongoDB key per shop, group and week so a simultaneous re-upload
+cannot duplicate the restored week. Older records keep their existing IDs.
+
+Two rounds against disposable MongoDB 7 each removed 24 weeks and submitted two
+restore requests per week. Each round restored 24 weeks, refused 24 duplicates
+and recorded zero generation usage. Moving the reservation after scheduling
+or overwriting another week's removal record fails the concurrency tests.

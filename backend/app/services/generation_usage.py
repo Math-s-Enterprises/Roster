@@ -1,6 +1,8 @@
 """A successful generation outlives its roster. Never bill from roster counts."""
 import asyncio
 import time
+import uuid
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -91,40 +93,47 @@ async def replay(scope, operation, details):
         if saved:
             return saved
         await asyncio.sleep(0.05)
-    raise HTTPException(409, {"message": "Generation is still saving. Retry this request.",
+    raise HTTPException(409, {"message": "Generation is still in progress. Retry this request.",
                               "retryable": True})
 
 
-async def save(scope, draft, operation, details, charge):
+async def reserve(scope, operation, details, charge):
     """Claim the operation and its optional numbered place in ONE unique insert."""
     ledger = scope.generation_usage
-    entry = {"operation": operation, "request": details, "roster_id": draft["roster_id"],
-             "pending": True, "reserved_at": time.time(), "created_at": draft["created_at"]}
+    entry = {"operation": operation, "request": details, "roster_id": f"rst_{uuid.uuid4().hex[:12]}",
+             "pending": True, "reserved_at": time.time(), "created_at": datetime.now(timezone.utc).isoformat()}
     for slot in (range(config.FREE_PLAN_ROSTER_LIMIT) if charge else [None]):
         if slot is not None:
             entry["slot"] = slot
         try:
             await ledger.insert(entry)
-            break
+            return entry, None
         except DuplicateKeyError:
             saved = await replay(scope, operation, details)
             if saved:
-                return saved, False
+                return None, saved
     else:
         state = await usage(scope)
         if not state["can_generate"]:
             exhausted(state)
-        raise HTTPException(409, {"message": "Another generation is saving. Please retry.",
+        raise HTTPException(409, {"message": "Another generation is in progress. Please retry.",
                                   "retryable": True})
 
+
+async def release(scope, entry):
+    ledger = scope.generation_usage
+    await ledger.delete_one({"roster_id": entry["roster_id"], "pending": True,
+                             "saved": {"$ne": True}})
+
+
+async def save(scope, draft, entry):
     try:
         roster = await scope.rosters.insert({**draft, "generation_pending": True})
     except Exception:
         # An acknowledgement can be lost even when the write succeeded.
         roster = await _recover(scope, entry)
         if not roster:
-            await ledger.delete_one({"roster_id": entry["roster_id"], "pending": True,
-                                     "saved": {"$ne": True}})
+            await release(scope, entry)
             raise
-        return roster, True
-    return await _publish(scope, entry, roster), True
+        return roster
+    return await _publish(scope, entry, roster)

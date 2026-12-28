@@ -455,6 +455,33 @@ async def generate_roster(
                 and id(s) not in already
             ]
 
+    entry, saved = await meter.reserve(scope, operation, details, charge)
+    if saved:
+        return await get_roster(saved["roster_id"], scope)
+
+    try:
+        draft, employees, external_shifts = await _prepare_draft(
+            scope, payload, department, shop, employees, locked_shifts, entry["roster_id"],
+        )
+    except BaseException:
+        # Includes cancelled requests. No roster write has been attempted yet.
+        await meter.release(scope, entry)
+        raise
+
+    roster = await meter.save(scope, draft, entry)
+    try:
+        await log_activity(
+            scope.shop_id, "roster_generated",
+            f"{department}: generated {roster['version']} for week of {payload.week_start}",
+        )
+    except Exception:
+        log.exception("Could not log the saved roster generation")
+    return _with_current_break_setting(
+        roster, shop, employees, external_shifts=external_shifts,
+    )
+
+
+async def _prepare_draft(scope, payload, department, shop, employees, locked_shifts, roster_id):
     employee_ids = {e["employee_id"] for e in employees}
     holidays = await scope.holidays.find(limit=1000)
     fixed_shifts = [
@@ -534,7 +561,7 @@ async def generate_roster(
         scope, payload.week_start, department,
     )), None)
     draft = {
-        "roster_id": f"rst_{uuid.uuid4().hex[:12]}",
+        "roster_id": roster_id,
         "week_start": payload.week_start,
         "version": _next_version(previous),
         "seed": seed,
@@ -558,18 +585,7 @@ async def generate_roster(
     # Approval or an import can close this week during the optional AI call.
     if await _approved_for_week(scope, payload.week_start, department):
         raise HTTPException(409, "This week was approved while the draft was being prepared.")
-    roster, created = await meter.save(scope, draft, operation, details, charge)
-    if created:
-        try:
-            await log_activity(
-                scope.shop_id, "roster_generated",
-                f"{department}: generated {roster['version']} for week of {payload.week_start}",
-            )
-        except Exception:
-            log.exception("Could not log the saved roster generation")
-    return _with_current_break_setting(
-        roster, shop, employees, external_shifts=external_shifts,
-    )
+    return draft, employees, external_shifts
 
 
 # ---------------------------------------------------------------------------
