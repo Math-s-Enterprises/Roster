@@ -64,6 +64,7 @@ async function mount() {
   await act(async () => root.render(<AuthProvider><CookieConsentProvider><Session /></CookieConsentProvider></AuthProvider>));
 }
 async function openSettings() {
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
   await act(async () => host.querySelector('[data-testid="btn-settings"]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
 }
 async function selectSetting(id) {
@@ -74,11 +75,17 @@ async function signIn(method = "password") {
   const label = method === "password" ? "Sign in with password" : "Sign in with Google";
   await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === label).click());
 }
-const themeSwitch = () => host.querySelector('[data-testid="btn-theme"]');
+
+async function expectTheme(theme) {
+  await openSettings();
+  const selection = document.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  expect(selection?.dataset.testid).toBe("theme-" + theme);
+  await act(async () => selection.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+}
 
 test.each(["password", "Google"])("a first %s sign-in opens in light mode", async method => {
   await mount(); await signIn(method);
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("true");
+  await expectTheme("light");
   expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   expect(localStorage.getItem("roster_theme")).toBeNull();
 });
@@ -87,20 +94,20 @@ test.each(["password", "Google"])("a chosen dark theme survives logout, %s sign-
   saveConsent({ preferences: true });
   localStorage.setItem("roster_theme", "light");
   await mount(); await signIn();
-  await act(async () => themeSwitch().click());
+  await selectSetting("theme-dark");
   expect(localStorage.getItem("roster_theme")).toBe("dark");
   await selectSetting("btn-logout");
-  expect(themeSwitch()).toBeNull();
+  expect(host.querySelector('[data-testid="btn-settings"]')).toBeNull();
   expect(localStorage.getItem("roster_theme")).toBe("dark");
   await signIn(method);
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("false");
+  await expectTheme("dark");
   expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
   await act(async () => root.unmount());
   root = createRoot(host);
   await mount();
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("false");
+  await expectTheme("dark");
   expect(localStorage.getItem("roster_theme")).toBe("dark");
-  await act(async () => themeSwitch().click());
+  await selectSetting("theme-light");
   await selectSetting("btn-logout");
   await signIn(method);
   expect(document.documentElement.getAttribute("data-theme")).toBe("light");
@@ -113,8 +120,9 @@ test("one flat sidebar Settings row replaces the loose account actions and float
   expect(document.querySelector(".cookie-settings-link")).toBeNull();
   expect(document.querySelector('[data-testid="btn-logout"]')).toBeNull();
   await openSettings();
-  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual([
-    "Change password", "Delete account", "Sign out", "Cookie settings",
+  expect(host.querySelector('[role="switch"]')).toBeNull();
+  expect([...document.querySelectorAll('[role="menuitemradio"], [role="menuitem"]')].map(item => item.textContent.trim())).toEqual([
+    "Light", "Dark", "Change password", "Delete account", "Sign out", "Cookie settings",
   ]);
   expect(document.querySelector('[role="menu"]').className).toContain("no-print");
   await act(async () => document.querySelector('[role="menuitem"]').dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
