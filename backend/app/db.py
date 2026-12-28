@@ -34,6 +34,7 @@ holidays = db.holidays
 fixed_shifts = db.fixed_shifts
 ai_rules = db.ai_rules
 rosters = db.rosters
+generation_usage = db.generation_usage
 activity_logs = db.activity_logs
 payment_transactions = db.payment_transactions
 roster_imports = db.roster_imports
@@ -123,6 +124,15 @@ async def ensure_indexes() -> None:
 
     await shops.create_index("owner_id", name="idx_shops_owner")
     await shops.create_index("shop_id", unique=True, name="uniq_shop_id")
+
+    # Each operation and each free place can be claimed only once, across workers.
+    await generation_usage.create_index(
+        [("shop_id", 1), ("operation", 1)], unique=True, name="generation_operation",
+    )
+    await generation_usage.create_index(
+        [("shop_id", 1), ("slot", 1)], unique=True, name="free_generation_slot",
+        partialFilterExpression={"slot": {"$exists": True}},
+    )
 
     # Roster lookups are always "this shop, this week, newest first".
     await rosters.create_index(

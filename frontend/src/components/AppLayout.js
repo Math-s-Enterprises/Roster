@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { readPreference, writePreference } from "@/lib/cookieConsent";
 import { Outlet, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, ChevronRight, Cookie, KeyRound, LogOut, Menu, Trash2, Wand2, X } from "lucide-react";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Check, ChevronDown, ChevronRight, Cookie, KeyRound, LogOut, Menu, Trash2, Wand2, X } from "lucide-react";
+import { ItemIndicator, RadioItem } from "@radix-ui/react-dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useCookieSettings } from "@/components/CookieBanner";
 import { useAuth } from "@/context/AuthContext";
 import { api, mondayOf, ROSTER_GROUP_KEY, SHOP_CHANGED } from "@/lib/api";
+import LinkGoogleDialog from "@/components/LinkGoogleDialog";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
 import DeleteAccountModal from "@/components/DeleteAccountModal";
 import RosterGroupSelect from "@/components/RosterGroupSelect";
@@ -91,7 +93,8 @@ const coversToday = (record) => {
  * it can read the notification list, which only exists inside the provider.
  */
 function Shell() {
-  const { user, logout } = useAuth();
+  const { user, logout, providers } = useAuth();
+  const [linkOpen, setLinkOpen] = useState(false);
   const { unread } = useNotifications();
   const [notesOpen, setNotesOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
@@ -283,34 +286,10 @@ function Shell() {
         <div className="nv-account">
           <div className="nv-acc-name" title={user?.name}>{user?.name}</div>
           <div className="nv-acc-mail" title={user?.email}>{user?.email}</div>
-          <div className="nv-acc-acts">
-            <button
-              type="button"
-              data-testid="btn-theme"
-              role="switch"
-              aria-checked={theme === "light"}
-              className="nv-theme"
-              data-light={theme === "light"}
-              aria-label="Light mode"
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-              onKeyDown={(e) => {
-                // Arrows pick a side outright rather than toggling, so
-                // pressing right twice cannot land you back on dark.
-                if (e.key === "ArrowRight") { e.preventDefault(); setTheme("light"); }
-                if (e.key === "ArrowLeft") { e.preventDefault(); setTheme("dark"); }
-              }}
-            >
-              <span className="nv-theme-track">
-                <span className="nv-theme-thumb" aria-hidden="true" />
-                <span className="nv-theme-opt" data-on={theme === "light"}>Light</span>
-                <span className="nv-theme-opt" data-on={theme !== "light"}>Dark</span>
-              </span>
-            </button>
-          </div>
           <DropdownMenu open={settingsOpen} onOpenChange={next => {
             if (next) {
               const trigger = settingsTrigger.current;
-              // Keep account details and the theme switch visible beneath the menu.
+              // Keep account details visible beneath the menu.
               setSettingsOffset(trigger.getBoundingClientRect().top - trigger.closest(".nv-account").getBoundingClientRect().top + 8);
             }
             setSettingsOpen(next);
@@ -327,9 +306,24 @@ function Shell() {
                 if (cookieFocusPending.current) { event.preventDefault(); cookieFocusPending.current = false; }
               }}>
               <DropdownMenuLabel className="nv-settings-title">Settings</DropdownMenuLabel>
+              <DropdownMenuRadioGroup aria-label="Theme" value={theme} onValueChange={setTheme}>
+                <DropdownMenuLabel className="nv-settings-section">Theme</DropdownMenuLabel>
+                <RadioItem value="light" data-testid="theme-light" className="nv-settings-action nv-settings-theme">
+                  Light <ItemIndicator><Check aria-hidden="true" size={16} /></ItemIndicator>
+                </RadioItem>
+                <RadioItem value="dark" data-testid="theme-dark" className="nv-settings-action nv-settings-theme">
+                  Dark <ItemIndicator><Check aria-hidden="true" size={16} /></ItemIndicator>
+                </RadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator className="nv-settings-separator" />
               <DropdownMenuItem data-testid="btn-change-password" className="nv-settings-action" onSelect={() => setPasswordOpen(true)}>
                 <KeyRound aria-hidden="true" /><span>Change password</span><ChevronRight className="nv-settings-arrow" aria-hidden="true" />
               </DropdownMenuItem>
+              {providers.google_client_id && user?.has_password && !user.google_linked && (
+                <DropdownMenuItem data-testid="btn-link-google" className="nv-settings-action" onSelect={() => setLinkOpen(true)}>
+                  <KeyRound aria-hidden="true" /><span>Link Google</span><ChevronRight className="nv-settings-arrow" aria-hidden="true" />
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem data-testid="btn-delete-account" className="nv-settings-action nv-settings-danger" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 aria-hidden="true" /><span>Delete account</span>
               </DropdownMenuItem>
@@ -346,6 +340,8 @@ function Shell() {
             </DropdownMenuContent>
           </DropdownMenu>
           {passwordOpen && <ChangePasswordModal onClose={() => setPasswordOpen(false)} />}
+          {linkOpen && <LinkGoogleDialog clientId={providers.google_client_id} email={user.email}
+            onLinked={signOut} onClose={() => setLinkOpen(false)} />}
           {deleteOpen && <DeleteAccountModal onClose={() => setDeleteOpen(false)} />}
         </div>
       </aside>

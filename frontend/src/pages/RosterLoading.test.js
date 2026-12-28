@@ -76,7 +76,7 @@ test.each([false, true])("roster generation waits for the leave review and an ex
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/roster/generate", {
     week_start: "2026-10-05", department: "Deli", keep_pinned: false, only_day: null,
-  });
+  }, { headers: { "Idempotency-Key": expect.any(String) } });
 });
 
 test.each([false, true])("the leave review distinguishes an empty week from a failed lookup (failed=%s)", async failed => {
@@ -166,6 +166,58 @@ test("an unavailable approval audit never claims the week is ready", async () =>
   await act(async () => root.render(<RosterView />));
   expect(host.textContent).toContain("Approval checks are not available yet");
   expect(host.textContent).not.toContain("this week is ready to approve");
+});
+
+test("a lost response reuses the key and a 402 refreshes the displayed allowance", async () => {
+  const snapshot = { remaining: 1, limit: 7, can_generate: true };
+  api.get.mockImplementation(path => Promise.resolve({ data:
+    path === "/roster/usage" ? snapshot
+      : path === "/shop" ? { departments: ["Shop Floor"] }
+      : path === "/employees" ? [{ employee_id: "one", role: "Cashier", name: "Pat" }] : [] }));
+  const detail = { message: "No generations left", usage: { ...snapshot, remaining: 0, can_generate: false } };
+  api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce({ response: { status: 402, data: { detail } } });
+  await act(async () => root.render(<RosterView />));
+  const open = host.querySelector('[data-testid="btn-generate"]');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await act(async () => open.click());
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog.textContent).toContain("1 of 7 free generations remaining");
+    const submit = [...dialog.querySelectorAll("button")].find(b => b.textContent === "Generate draft");
+    await act(async () => { submit.click(); submit.click(); });
+  }
+  expect(api.post).toHaveBeenCalledTimes(2);
+  expect(api.post.mock.calls[0][2].headers["Idempotency-Key"]).toBeTruthy();
+  expect(api.post.mock.calls[0][2]).toEqual(api.post.mock.calls[1][2]);
+  expect(host.textContent).toContain("0 of 7 free generations remaining");
+  expect(open.disabled).toBe(true);
+});
+
+test("a successful request releases its key even if session storage is blocked", () => {
+  const { generationRequest } = require("../lib/generationUsage");
+  const deny = jest.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("blocked"); });
+  try {
+    const payload = { week_start: "2027-01-04", department: "Deli" };
+    const first = generationRequest("owner", payload);
+    expect(generationRequest("owner", payload).key).toBe(first.key);
+    first.clear();
+    const next = generationRequest("owner", payload);
+    expect(next.key).not.toBe(first.key);
+    next.clear();
+  } finally { deny.mockRestore(); }
+});
+
+test("zero credit still allows rebalancing an existing draft", async () => {
+  api.get.mockImplementation(path => Promise.resolve({ data:
+    path === "/roster/usage" ? { limit: 3, remaining: 0, can_generate: false }
+      : path === "/shop" ? { departments: ["Shop Floor"] }
+      : path === "/employees" ? [{ employee_id: "one", role: "Cashier", name: "Pat" }]
+      : path === "/rosters" ? [{ roster_id: "draft", week_start: mockParams.get("week"),
+        department: "Shop Floor", shifts: [{ employee_id: "one", day: "mon", start: "09:00", end: "14:00", pinned: true }] }]
+      : path.endsWith("/audit") ? { people: [] } : [] }));
+  await act(async () => root.render(<RosterView />));
+  expect(host.querySelector('[data-testid="btn-generate"]').disabled).toBe(true);
+  expect(host.querySelector('[data-testid="btn-rebalance"]').disabled).toBe(false);
+  expect(host.querySelector('[data-testid="rebalance-mon"]').disabled).toBe(false);
 });
 
 test("the live roster grid shows last Sunday's Deli night on Monday, not Sunday", async () => {

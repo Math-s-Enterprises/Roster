@@ -71,9 +71,11 @@ Before upgrading an installation that uses Google sign-in, check that password
 reset email works (`RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`). Accounts
 with both a Google identity and a password from before this release require
 one mailbox reset. Old Google signups and automatic links have the same stored
-fields, so both require recovery. Password-only accounts can link Google through
-`POST /api/auth/google/link` using an authenticated session, `current_password`
-and a Google `credential` for the same address. Linking signs out all devices.
+fields, so both require recovery. When Google sign-in is enabled, password-only
+accounts can choose **Settings → Link Google** and confirm their current password.
+The `POST /api/auth/google/link` endpoint requires an authenticated session,
+`current_password` and a Google `credential` for the same address. Linking signs
+out all devices.
 
 For paid plans set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`. Route the
 following Stripe events to `POST /api/stripe/webhook` so closed browser tabs,
@@ -89,7 +91,36 @@ renewals and cancellations are handled.
 Pro expires locally at the paid term's end even when delivery stops.
 The first entitlement check revalidates older paid transactions with Stripe.
 Access based solely on a legacy `users.pro` flag no longer qualifies.
-`BILLING_ENFORCED` controls whether the free roster limit applies.
+`BILLING_ENFORCED` controls the per-shop allowance. `FREE_PLAN_ROSTER_LIMIT`
+defaults to four with no time reset. Only successful fresh generations and
+regenerations under enforced Free billing use a place. All roster groups
+share the same balance. Pro and disabled periods leave the balance intact.
+Imports, edits, approvals and corrections to an existing generated draft
+do not spend credits. Roster deletion never returns one.
+
+Use `GET /api/roster/usage` for current status. Unlimited access has
+`remaining: null`. Send an `Idempotency-Key` on `POST /api/roster/generate`.
+Use a fresh key for each deliberate action and keep the same key for retries.
+An enforced free generation without a key is refused before solving. Deploy
+the updated client before enabling enforced billing for old clients.
+A duplicate returns the saved roster, or 410 if that roster has been removed.
+A retryable 409 means the caller should retry with the same key. A 402
+includes the latest usage in `detail.usage`.
+
+### Existing customers
+
+Run `python ml/migrate_generation_usage.py` from the backend directory with
+the intended database configured. The default report is read-only. Older
+rosters lack a snapshot of the subscription and enforcement switch. Leave
+these uncharged unless independent records establish that each generation
+was made on the enforced Free plan. For verified entries only, supply
+`--verified-free evidence.json` with a mapping such as
+`{"shop_example": ["rst_example"]}`. Keep customer evidence out of Git.
+Imported weeks, rebalances, missing rows and uncertain origins never qualify.
+Review the report and resolve unmatched evidence and duplicate owners.
+Applying requires separate approval, generation paused, the usage indexes
+installed and the same reviewed evidence with `--commit`. No backfill is
+needed when the report proposes zero changes.
 
 ## Layout
 

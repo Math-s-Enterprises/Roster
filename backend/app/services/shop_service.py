@@ -3,6 +3,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
+from pymongo.errors import DuplicateKeyError
+
 from app import db
 from app.services.scheduler import ABSOLUTE_MAX_SHIFT_HOURS, DAYS, MIN_REST_HOURS
 
@@ -139,7 +141,14 @@ async def ensure_shop(user: Dict[str, Any]) -> Dict[str, Any]:
         "onboarded": False,
         "created_at": _now(),
     }
-    await db.shops.insert_one(dict(shop))
+    # Concurrent first requests for a new owner must converge on one shop.
+    # Existing shops keep their original identifiers, including legacy owners.
+    try:
+        await db.shops.insert_one({**shop, "_id": "owner:" + user["user_id"]})
+    except DuplicateKeyError:
+        shop = await db.shops.find_one({"owner_id": user["user_id"]}, {"_id": 0})
+        if not shop:
+            raise
     await seed_system_rules(shop["shop_id"])
     return shop
 

@@ -13,6 +13,8 @@ jest.mock("react-router-dom", () => ({
 jest.mock("@/lib/api", () => ({
   ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() },
 }));
+jest.mock("@/components/GoogleSignInButton", () => ({ onCredential }) =>
+  <button onClick={() => onCredential("test-google-credential")}>Choose Google account</button>);
 jest.mock("@/components/ChangePasswordModal", () => ({ onClose }) => <div role="dialog">Password confirmation<button onClick={onClose}>Close password</button></div>);
 jest.mock("@/components/DeleteAccountModal", () => ({ onClose }) => <div role="dialog">Delete confirmation<button onClick={onClose}>Close deletion</button></div>);
 jest.mock("@/components/RosterGroupSelect", () => () => null);
@@ -64,6 +66,7 @@ async function mount() {
   await act(async () => root.render(<AuthProvider><CookieConsentProvider><Session /></CookieConsentProvider></AuthProvider>));
 }
 async function openSettings() {
+  await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
   await act(async () => host.querySelector('[data-testid="btn-settings"]').dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
 }
 async function selectSetting(id) {
@@ -74,11 +77,17 @@ async function signIn(method = "password") {
   const label = method === "password" ? "Sign in with password" : "Sign in with Google";
   await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === label).click());
 }
-const themeSwitch = () => host.querySelector('[data-testid="btn-theme"]');
+
+async function expectTheme(theme) {
+  await openSettings();
+  const selection = document.querySelector('[role="menuitemradio"][aria-checked="true"]');
+  expect(selection?.dataset.testid).toBe("theme-" + theme);
+  await act(async () => selection.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+}
 
 test.each(["password", "Google"])("a first %s sign-in opens in light mode", async method => {
   await mount(); await signIn(method);
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("true");
+  await expectTheme("light");
   expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   expect(localStorage.getItem("roster_theme")).toBeNull();
 });
@@ -87,20 +96,20 @@ test.each(["password", "Google"])("a chosen dark theme survives logout, %s sign-
   saveConsent({ preferences: true });
   localStorage.setItem("roster_theme", "light");
   await mount(); await signIn();
-  await act(async () => themeSwitch().click());
+  await selectSetting("theme-dark");
   expect(localStorage.getItem("roster_theme")).toBe("dark");
   await selectSetting("btn-logout");
-  expect(themeSwitch()).toBeNull();
+  expect(host.querySelector('[data-testid="btn-settings"]')).toBeNull();
   expect(localStorage.getItem("roster_theme")).toBe("dark");
   await signIn(method);
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("false");
+  await expectTheme("dark");
   expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
   await act(async () => root.unmount());
   root = createRoot(host);
   await mount();
-  expect(themeSwitch().getAttribute("aria-checked")).toBe("false");
+  await expectTheme("dark");
   expect(localStorage.getItem("roster_theme")).toBe("dark");
-  await act(async () => themeSwitch().click());
+  await selectSetting("theme-light");
   await selectSetting("btn-logout");
   await signIn(method);
   expect(document.documentElement.getAttribute("data-theme")).toBe("light");
@@ -113,8 +122,9 @@ test("one flat sidebar Settings row replaces the loose account actions and float
   expect(document.querySelector(".cookie-settings-link")).toBeNull();
   expect(document.querySelector('[data-testid="btn-logout"]')).toBeNull();
   await openSettings();
-  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual([
-    "Change password", "Delete account", "Sign out", "Cookie settings",
+  expect(host.querySelector('[role="switch"]')).toBeNull();
+  expect([...document.querySelectorAll('[role="menuitemradio"], [role="menuitem"]')].map(item => item.textContent.trim())).toEqual([
+    "Light", "Dark", "Change password", "Delete account", "Sign out", "Cookie settings",
   ]);
   expect(document.querySelector('[role="menu"]').className).toContain("no-print");
   await act(async () => document.querySelector('[role="menuitem"]').dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
@@ -160,4 +170,32 @@ test("a first-visit consent banner remains available while the sidebar is mounte
   await mount(); await signIn();
   expect(host.querySelector(".cookie-banner-choices").textContent).toContain("Reject all");
   expect(host.querySelector('[data-testid="btn-settings"]')).not.toBeNull();
+});
+
+
+test("Link Google requires a credential, current password and explicit confirmation", async () => {
+  const fallback = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/auth/providers"
+    ? Promise.resolve({ data: { google: true, google_client_id: "test-client" } }) : fallback(path));
+  api.post.mockResolvedValueOnce({ data: { token: "test-token", user: { ...user, has_password: true } } });
+  await mount();
+  await signIn();
+  api.post.mockClear();
+  await selectSetting("btn-link-google");
+  const dialog = document.querySelector('[role="alertdialog"]');
+  const button = text => [...dialog.querySelectorAll("button")].find(b => b.textContent === text);
+  expect(button("Link Google").disabled).toBe(true);
+  await act(async () => button("Choose Google account").click());
+  expect(button("Link Google").disabled).toBe(true);
+  const input = dialog.querySelector('input[type="password"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "test-password");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(api.post).not.toHaveBeenCalled();
+  await act(async () => button("Link Google").click());
+  expect(api.post).toHaveBeenNthCalledWith(1, "/auth/google/link", {
+    credential: "test-google-credential", current_password: "test-password",
+  });
+  expect(api.post).toHaveBeenNthCalledWith(2, "/auth/logout");
 });

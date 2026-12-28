@@ -3849,20 +3849,27 @@ label.ss-label-tight { letter-spacing: .04em; }
    No icons by design. Three hairline bands, counts on the right, the
    active item an inset band with a green left bar. Scoped .nv-*.
    ------------------------------------------------------------------ */
+/* Scale the signed-in desktop view, including the dialogs portaled to body. */
+@media screen and (min-width: 1024px) {
+  :root:has(.nv-shell) {
+    --roster-display-scale: .9;
+    zoom: var(--roster-display-scale);
+  }
+}
 .nv-shell {
   display: grid;
   grid-template-columns: minmax(230px, 258px) minmax(0, 1fr);
-  min-height: 100vh;
+  min-height: calc(100vh / var(--roster-display-scale, 1));
   background: var(--t-canvas);
   font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 }
 .nv-side {
   display: flex; flex-direction: column;
-  min-height: 100vh;
+  min-height: calc(100vh / var(--roster-display-scale, 1));
   background: var(--t-canvas);
   border-right: 1px solid var(--t-hairline);
   position: sticky; top: 0; align-self: start;
-  max-height: 100vh;
+  max-height: calc(100vh / var(--roster-display-scale, 1));
 }
 .nv-side :focus-visible {
   outline: none;
@@ -3975,45 +3982,6 @@ label.ss-label-tight { letter-spacing: .04em; }
   font-size: 13px; color: var(--t-muted); margin-top: 2px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.nv-acc-acts { display: flex; gap: 16px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
-/* The theme switch keeps its visible state beside the flat Settings row. */
-/* Both modes are named and the thumb slides to whichever is on, so the
-   control shows its state and its alternative at once - a single label
-   left you guessing whether it named the current mode or the next one. */
-.nv-theme {
-  border: 0; background: none; padding: 0;
-  font-family: inherit; cursor: pointer; display: inline-block;
-}
-.nv-theme-track {
-  position: relative;
-  display: grid; grid-template-columns: 1fr 1fr; align-items: center;
-  width: 112px; height: 30px; padding: 2px;
-  border-radius: 999px;
-  border: 1px solid var(--t-offborder);
-  background: var(--t-inset);
-  transition: border-color 120ms ease-out;
-}
-.nv-theme:hover .nv-theme-track { border-color: var(--t-input); }
-.nv-theme-thumb {
-  position: absolute; top: 2px; left: 2px;
-  width: calc(50% - 2px); height: calc(100% - 4px);
-  border-radius: 999px; background: var(--t-accent);
-  transition: transform 160ms ease-out;
-}
-/* Light sits on the left, so the thumb travels right for DARK. This has to
-   match the order of the two labels in AppLayout - flip one without the
-   other and the thumb highlights the wrong word. */
-.nv-theme[data-light="false"] .nv-theme-thumb { transform: translateX(100%); }
-@media (prefers-reduced-motion: reduce) {
-  .nv-theme-thumb { transition: none; }
-}
-.nv-theme-opt {
-  position: relative; z-index: 1; text-align: center;
-  font-size: 12.5px; font-weight: 700; color: var(--t-muted);
-  transition: color 160ms ease-out;
-  user-select: none;
-}
-.nv-theme-opt[data-on="true"] { color: var(--t-on-accent); }
 .nv-settings {
   width: calc(100% + 44px); margin: 10px -22px -10px;
   min-height: 44px; border: 0; border-radius: 0; background: transparent;
@@ -4023,6 +3991,8 @@ label.ss-label-tight { letter-spacing: .04em; }
 .nv-settings[data-state="open"] svg { transform: none; }
 .nv-settings-menu {
   width: 258px; max-width: calc(100vw - 24px); padding: 0;
+  max-height: var(--radix-dropdown-menu-content-available-height, 100vh);
+  overflow-y: auto; overscroll-behavior: contain;
   background: var(--t-canvas); color: var(--t-ink);
   border: 1px solid var(--t-hairline); border-radius: 10px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, .22);
@@ -4033,6 +4003,13 @@ label.ss-label-tight { letter-spacing: .04em; }
   min-height: 48px; padding: 12px 16px; gap: 12px; border-radius: 0;
   color: var(--t-body2); font-size: 14px; cursor: pointer;
 }
+.nv-settings-section { padding: 10px 16px 0; font-size: 12px; color: var(--t-muted); }
+.nv-settings-theme {
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: 40px; padding-block: 8px; outline: none;
+}
+.nv-settings-theme[data-state="checked"] { font-weight: 700; }
+.nv-settings-theme svg { color: var(--t-accent); }
 .nv-settings-action[data-highlighted] { background: var(--t-hover); color: var(--t-ink); }
 .nv-settings-danger, .nv-settings-danger[data-highlighted] { color: var(--t-danger); }
 .nv-settings-arrow { margin-left: auto; }
